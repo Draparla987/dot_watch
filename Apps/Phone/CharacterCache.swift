@@ -31,12 +31,12 @@ struct CharacterCache {
         return data
     }
 
-    func save(_ data: Data, dot: DotIdentity) throws {
-        guard DotHTTPClient.sha256(data) == dot.snapshotSHA256 else { throw DotError.snapshotMismatch }
-        try data.write(to: directory.appendingPathComponent(dot.snapshotSHA256 + ".png"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    func save(_ data: Data, dot: DotIdentity, expectedHash: String, version: String) throws {
+        guard DotHTTPClient.sha256(data) == expectedHash else { throw DotError.snapshotMismatch }
+        try data.write(to: directory.appendingPathComponent(expectedHash + ".png"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         let metadata: JSONValue = .object([
             "dot": .string(DotHTTPClient.sha256(Data(dot.dotID.utf8))),
-            "version": .string(dot.appearanceVersion), "sha256": .string(dot.snapshotSHA256)
+            "version": .string(version), "sha256": .string(expectedHash)
         ])
         try metadata.encoded().write(to: metadataURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

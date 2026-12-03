@@ -6,6 +6,7 @@ import DotCompanion
 import DotCore
 import DirectWatchLink
 import WatchAudioKit
+@preconcurrency import CallKit
 
 /// Networking callbacks only touch this bounded, thread-safe inbox. No UI
 /// actor, transcript, SDK audio buffer, or account credential crosses a callback.
@@ -43,7 +44,7 @@ private final class WatchVoiceInbox: Sendable {
 }
 
 @MainActor final class WatchVoiceController: ObservableObject {
-    @Published private(set) var message = "Ready to talk to your Dot."
+    @Published private(set) var message = "Listo para llamar."
     @Published private(set) var busy = false
     @Published private(set) var active = false
     @Published private(set) var muted = false
@@ -56,6 +57,7 @@ private final class WatchVoiceInbox: Sendable {
     private var stream: Task<Void, Never>?
     private var api: DotVoiceAPI?
     private var audio = WatchVoiceAudio()
+    private let callKit = WatchCallKit()
     private var link: DirectWatchLink?
     private var transportDiagnostics: [String: Any] = [:]
     private var inbox: WatchVoiceInbox?
@@ -70,6 +72,14 @@ private final class WatchVoiceInbox: Sendable {
     private var eventCount = 0
     private var inputEvents = 0
     private var outputEvents = 0
+    /// Conversación de esta llamada: se guarda solo en el reloj (pantalla Conversaciones).
+    private var transcript = DotTranscriptCollector()
+    private var conversationID = UUID()
+    private var conversationStart = Date()
+    private var transcriptDirty = false
+    private var transcriptSavedAt = Date.distantPast
+    /// Tipos de evento recibidos, solo el nombre y el recuento, para el diagnóstico.
+    private var eventTypes: [String: Int] = [:]
     private var mutePending = false
     private var jitterLostPackets = 0
     private var jitterLatePackets = 0
@@ -83,6 +93,8 @@ private final class WatchVoiceInbox: Sendable {
     func updateCredentialPresence(_ stored: Bool) { credentialsStored = stored }
 
     init() {
+        callKit.onSystemEnd = { [weak self] in self?.end(reason: "user") }
+        callKit.onSystemMute = { [weak self] value in self?.applyMute(value) }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { @Sendable [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
@@ -99,7 +111,7 @@ private final class WatchVoiceInbox: Sendable {
 
     func start(pairing: CharacterPairing?) {
         guard !busy else { return }
-        guard let pairing, pairing.appearance != nil else { message = "Refresh Dot from your iPhone first."; return }
+        guard let pairing, pairing.appearance != nil else { message = "Actualiza Dot desde el iPhone."; return }
         let credentials: ChatGPTCredentials
         do {
             guard let record = try PrivateWatchKeychain.record(), record.grant.owner == .watch,
@@ -109,32 +121,45 @@ private final class WatchVoiceInbox: Sendable {
             credentialsStored = true
             if try PrivateWatchKeychain.journal() != nil {
                 sessionID = UUID(); busy = true
-                message = "A previous voice connection needs release. Tap End first."
+                message = "Hay una llamada pendiente de cerrar. Toca Colgar."
                 return
             }
-        } catch { message = "Sync Watch sign-in from Dot on your iPhone first."; return }
+        } catch { message = "Abre Dot en el iPhone y vincula el reloj."; return }
         let id = UUID()
         sessionID = id; self.pairing = pairing
         busy = true; active = false; muted = false; stopped = false; connected = false
         failure = nil; receivedPackets = 0; sentPackets = 0; eventCount = 0; inputEvents = 0; outputEvents = 0
         transportDiagnostics = [:]
+        transcript = DotTranscriptCollector(); conversationID = UUID(); conversationStart = Date()
+        transcriptDirty = false; transcriptSavedAt = .distantPast; eventTypes = [:]
+        DotHTTPDiagnostics.shared.reset()
         jitterLostPackets = 0; jitterLatePackets = 0; jitterDuplicatePackets = 0; jitterOverflowDrops = 0; inboxDrops = 0; lateAudioTicks = 0
         audio = WatchVoiceAudio()
+        audio.onStartupStep = { [weak self] in self?.save() }
         let inbox = WatchVoiceInbox()
         self.inbox = inbox
-        checkpoint("preparing", message: "Preparing Watch audio…")
+        checkpoint("preparing", message: "Llamando a Dot…")
         operation = Task { [weak self] in
             guard let self else { return }
             defer { self.operation = nil }
+            // El certificado DTLS usa criptografía en Swift puro: se genera fuera
+            // del hilo principal y a la vez que el audio, para que watchOS no
+            // cierre la app por bloquear la pantalla más de 10 segundos.
+            let linkTask = Task.detached(priority: .userInitiated) { try DirectWatchLink() }
             do {
-                try await self.audio.prepare()
+                // watchOS solo deja usar UDP durante una llamada CallKit (Apple TN3135).
+                try await self.callKit.start()
                 try self.checkRunning(id)
-                try self.audio.startConnectingTone()
-                let link = try DirectWatchLink()
+                try await self.audio.prepare(systemSession: true)
+                try self.checkRunning(id)
+                try self.audio.startMuted()
+                self.checkpoint("certificate", message: "Preparando la conexión segura…")
+                let link = try await linkTask.value
+                try self.checkRunning(id)
                 self.link = link
                 link.setHandlers(audio: { @Sendable packet in inbox.audio(packet) },
                                  event: { @Sendable data in inbox.event(data) })
-                self.checkpoint("signaling", message: "Connecting directly from your Watch…")
+                self.checkpoint("signaling", message: "Conectando con Dot…")
                 let http = DotHTTPClient(credentials: credentials)
                 let dot = try await http.discover()
                 try self.checkRunning(id)
@@ -153,15 +178,20 @@ private final class WatchVoiceInbox: Sendable {
                 try PrivateWatchKeychain.saveJournal(WatchCallJournal(dotID: dot.dotID, callID: call.callID))
                 try self.checkRunning(id)
                 try link.accept(call.answerSDP)
-                try await api.attach(call)
+                // Como el iPhone: la conexión de audio (ICE y DTLS) negocia mientras
+                // se engancha la llamada. El servidor no conoce la dirección del
+                // reloj hasta recibir sus comprobaciones ICE, y «attach» la espera.
+                self.checkpoint("transport", message: "Conectando el audio…")
+                let transport = Task.detached(priority: .userInitiated) { try await link.connect() }
+                do { try await api.attach(call) } catch { transport.cancel(); throw error }
                 try self.checkRunning(id)
-                self.checkpoint("transport", message: "Connecting Watch voice…")
-                try await link.connect()
+                try await transport.value
                 try self.checkRunning(id)
                 self.connected = true
                 try self.audio.enable(muted: false)
                 self.active = true
-                self.checkpoint("active", message: "Listening")
+                self.callKit.connected()
+                self.checkpoint("active", message: "Escuchando")
                 self.startStreaming(id)
             } catch {
                 if !self.stopped {
@@ -181,7 +211,14 @@ private final class WatchVoiceInbox: Sendable {
     func toggleMute() {
         guard active else { return }
         muted.toggle(); audio.setMuted(muted)
-        message = muted ? "Microphone muted" : "Listening"
+        message = muted ? "Micrófono silenciado" : "Escuchando"
+    }
+
+    /// Silencio pedido desde la pantalla de llamada del sistema.
+    private func applyMute(_ value: Bool) {
+        guard active, muted != value else { return }
+        muted = value; audio.setMuted(value)
+        message = value ? "Micrófono silenciado" : "Escuchando"
     }
 
     func receive(_ request: VoiceControl, reply: VoiceControlReply) async {
@@ -192,23 +229,24 @@ private final class WatchVoiceInbox: Sendable {
     func end(reason: String = "user", preserveMessage: Bool = false) {
         guard let id = sessionID else { return }
         stopLocal(reason: reason)
-        if !preserveMessage { message = "Ending voice…" }
+        if !preserveMessage { message = "Colgando…" }
         guard cleanup == nil else { return }
         cleanup = Task { [weak self] in
             guard let self else { return }
             defer { self.cleanup = nil }
             await self.operation?.value
-            guard self.audio.close() else { self.message = "Audio release needs another End."; self.save(); return }
+            guard self.audio.close() else { self.message = "Vuelve a tocar Colgar para cerrar el audio."; self.save(); return }
+            await self.callKit.finish()
             do {
                 try await self.releaseServer()
                 if self.sessionID == id {
                     self.lastClosedID = id; self.sessionID = nil; self.pairing = nil; self.busy = false
                     self.phase = "idle"
-                    if !preserveMessage { self.message = "Voice ended." }
+                    if !preserveMessage { self.message = "Llamada terminada." }
                     self.save()
                 }
             } catch {
-                if self.sessionID == id { self.message = "Audio is off. Reconnect the Watch and retry End. An uncertain startup needs review in ChatGPT."; self.save() }
+                if self.sessionID == id { self.message = "Audio apagado. Vuelve a conectar el reloj y toca Colgar. Si persiste, revisa la llamada en ChatGPT."; self.save() }
             }
         }
     }
@@ -220,6 +258,7 @@ private final class WatchVoiceInbox: Sendable {
         // Let a bounded allocation response finish so its call ID can be stopped.
         // Local audio and transport close immediately; checkRunning prevents activation.
         stream?.cancel(); stream = nil
+        storeConversation(final: true)
         inboxDrops = inbox?.droppedPackets ?? inboxDrops
         inbox?.close(); inbox = nil
         if let link { transportDiagnostics = link.diagnostics }
@@ -304,18 +343,37 @@ private final class WatchVoiceInbox: Sendable {
     }
 
     private func activity(_ data: Data) -> Bool {
-        guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = value["type"] as? String else { return false }
+        guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { countEvent("no_json"); return false }
+        guard let type = value["type"] as? String else { countEvent("sin_tipo:" + Self.safeKeys(value)); return false }
+        countEvent(type)
+        if transcript.consume(value) { transcriptDirty = true; storeConversation() }
         switch type {
         case "input_audio_buffer.speech_started":
-            if !muted { message = "Listening"; audio.interruptPlayback(); return true }
-        case "response.created": if !muted { message = "Thinking" }
-        case "response.audio_transcript.delta", "response.output_audio_transcript.delta": outputEvents += 1; if !muted { message = "Speaking" }
+            if !muted { message = "Escuchando"; audio.interruptPlayback(); return true }
+        case "response.created": if !muted { message = "Pensando" }
+        case "response.audio_transcript.delta", "response.output_audio_transcript.delta": outputEvents += 1; if !muted { message = "Hablando" }
         case "conversation.item.input_audio_transcription.completed": inputEvents += 1
-        case "response.done": if !muted { message = "Listening" }
+        case "response.done": if !muted { message = "Escuchando" }
         case "error": end(reason: "service_error")
         default: break // No tool execution or approval substitution.
         }
         return false
+    }
+    private func countEvent(_ name: String) {
+        let safe = name.range(of: "^[A-Za-z0-9_.:,-]{1,80}$", options: .regularExpression) != nil ? name : "otro"
+        if eventTypes[safe] != nil || eventTypes.count < 60 { eventTypes[safe, default: 0] += 1 }
+    }
+    private static func safeKeys(_ value: [String: Any]) -> String {
+        value.keys.filter { $0.range(of: "^[a-z_]{1,24}$", options: .regularExpression) != nil }.sorted().prefix(6).joined(separator: ",")
+    }
+    /// Guarda la conversación como mucho cada 5 s durante la llamada y siempre al colgar.
+    private func storeConversation(final: Bool = false) {
+        guard transcriptDirty || final else { return }
+        guard final || Date().timeIntervalSince(transcriptSavedAt) >= 5 else { return }
+        let lines = transcript.lines
+        guard !lines.isEmpty else { return }
+        WatchCallHistory.shared.save(DotConversation(id: conversationID, startedAt: conversationStart, endedAt: final ? Date() : nil, lines: lines))
+        transcriptDirty = false; transcriptSavedAt = Date()
     }
     private func checkRunning(_ id: UUID) throws {
         try Task.checkCancellation()
@@ -323,7 +381,7 @@ private final class WatchVoiceInbox: Sendable {
     }
     private func checkpoint(_ phase: String, message: String) { self.phase = phase; self.message = message; save() }
     private func save() {
-        let report: [String: Any] = ["schema": 3, "phase": phase, "stopped_at_phase": stoppedAt, "active": active, "muted": muted,
+        let report: [String: Any] = ["schema": 4, "audio_startup_steps": audio.startupSteps, "phase": phase, "stopped_at_phase": stoppedAt, "active": active, "muted": muted,
             "build": "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))",
             "updated_at": ISO8601DateFormatter().string(from: Date()), "failure": failure as Any? ?? NSNull(),
             "captured_frames": audio.capturedFrames, "scheduled_playback_frames": audio.playedFrames,
@@ -334,22 +392,25 @@ private final class WatchVoiceInbox: Sendable {
             "inbox_dropped_packets": inboxDrops, "jitter_missing_packets": jitterLostPackets,
             "jitter_late_packets": jitterLatePackets, "jitter_duplicate_packets": jitterDuplicatePackets, "jitter_overflow_drops": jitterOverflowDrops,
             "input_transcript_events": inputEvents, "output_transcript_events": outputEvents,
+            "event_types": eventTypes, "transcript_lines": transcript.lines.count,
             "audio_released": audio.fullyClosed, "credentials_stored": credentialsStored,
             "session_owner": "watch", "phone_heartbeat_required": false, "audio_file_written": false,
-            "transport": link?.diagnostics ?? transportDiagnostics]
+            "transport": link?.diagnostics ?? transportDiagnostics,
+            "http": DotHTTPDiagnostics.shared.snapshot,
+            "callkit": callKit.diagnostics]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: .sortedKeys) {
             try? CompanionStorage.write(data, to: URL.documentsDirectory.appendingPathComponent("voice-diagnostics.json"))
         }
     }
     private static func safeMessage(_ error: Error) -> String {
-        if error as? WatchVoiceFailure == .permission { return "Allow Dot microphone access in Watch Settings." }
-        if error as? DotError == .http(401) { return "Watch sign-in expired. Renew in Safari on iPhone, then sync Watch sign-in." }
-        if error as? DotError == .identityMismatch { return "Dot changed. Sync your character and sign-in again." }
+        if error as? WatchVoiceFailure == .permission { return "Permite el acceso al micrófono en Ajustes del reloj." }
+        if error as? DotError == .http(401) { return "La sesión ha caducado. Renuévala en Safari del iPhone y vuelve a vincular." }
+        if error as? DotError == .identityMismatch { return "Tu Dot ha cambiado. Actualízalo y vuelve a vincular." }
         switch error as? VoiceControlError {
-        case .setupNeeded: return "Open Dot on iPhone and finish sign-in."
-        case .pairingMismatch: return "Refresh Dot from your iPhone and retry."
-        case .busy: return "End the existing Dot session on your iPhone first."
-        default: return "Watch voice could not connect. Check Watch Wi-Fi or cellular, then retry."
+        case .setupNeeded: return "Abre Dot en el iPhone y termina de iniciar sesión."
+        case .pairingMismatch: return "Actualiza Dot desde el iPhone y vuelve a intentarlo."
+        case .busy: return "Cuelga la llamada de Dot en el iPhone."
+        default: return "No se pudo conectar la llamada. Comprueba el wifi o los datos del reloj."
         }
     }
     private static func safeFailure(_ error: Error) -> String {
@@ -357,5 +418,380 @@ private final class WatchVoiceInbox: Sendable {
         if let error = error as? URLError { return "network_\(error.code.rawValue)" }
         return "connection_failed"
     }
+}
+/// Registra la conversación con Dot como llamada del sistema (CallKit).
+/// watchOS solo permite la conexión UDP del audio mientras hay una llamada
+/// CallKit en curso (Apple TN3135, watchOS 9 o posterior). El sistema activa y
+/// desactiva la sesión de audio; la app no la toca mientras dura la llamada.
+@MainActor final class WatchCallKit: NSObject {
+    private let provider: CXProvider
+    private let controller = CXCallController()
+    private var callID: UUID?
+    private var ending = false
+    private var generation = 0
+    private var audioActive = false
+    private var activationWaiter: CheckedContinuation<Void, Error>?
+    private var deactivationWaiter: CheckedContinuation<Void, Never>?
+    private var steps: [String] = []
+    private var lastError = "none"
+    var onSystemEnd: (() -> Void)?
+    var onSystemMute: ((Bool) -> Void)?
+
+    override init() {
+        let configuration = CXProviderConfiguration()
+        configuration.supportsVideo = false
+        configuration.maximumCallGroups = 1
+        configuration.maximumCallsPerCallGroup = 1
+        configuration.supportedHandleTypes = [.generic]
+        provider = CXProvider(configuration: configuration)
+        super.init()
+        provider.setDelegate(self, queue: .main)
+    }
+
+    var diagnostics: [String: Any] {
+        ["steps": steps, "error": lastError, "audio_active": audioActive, "call_open": callID != nil]
+    }
+
+    /// Pide al sistema una llamada saliente y espera a que active el audio.
+    func start() async throws {
+        steps = []; lastError = "none"; ending = false
+        generation += 1
+        let current = generation
+        steps.append("request_start")
+        // Al abrir la app desde la bola de la esfera, el sistema rechaza la primera
+        // petición con «acción no válida» (código 6): se reintenta hasta 6 veces.
+        var attempt = 0
+        while true {
+            let id = UUID()
+            callID = id
+            do {
+                try await request(CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: "Dot")))
+                break
+            } catch {
+                callID = nil
+                let value = error as NSError
+                let invalid = value.domain == CXErrorDomainRequestTransaction
+                    && value.code == CXErrorCodeRequestTransactionError.Code.invalidAction.rawValue
+                guard invalid, attempt < 6, generation == current, !ending else { lastError = Self.code(error); throw WatchVoiceFailure.callkit }
+                attempt += 1
+                steps.append("retry_invalid_action")
+                try await Task.sleep(for: .milliseconds(500))
+                guard generation == current, !ending else { throw WatchVoiceFailure.stopped }
+            }
+        }
+        steps.append("start_accepted")
+        if !audioActive {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                activationWaiter = continuation
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    guard let self, self.generation == current, let waiter = self.activationWaiter else { return }
+                    self.activationWaiter = nil
+                    self.lastError = "activation_timeout"
+                    waiter.resume(throwing: WatchVoiceFailure.callkit)
+                }
+            }
+        }
+        steps.append("audio_ready")
+    }
+
+    func connected() {
+        guard let callID else { return }
+        provider.reportOutgoingCall(with: callID, connectedAt: Date())
+        steps.append("connected")
+    }
+
+    /// Termina la llamada del sistema y espera (como mucho 3 s) a que libere el audio.
+    func finish() async {
+        if let waiter = activationWaiter { activationWaiter = nil; waiter.resume(throwing: WatchVoiceFailure.stopped) }
+        if let id = callID {
+            ending = true
+            steps.append("request_end")
+            do { try await request(CXEndCallAction(call: id)) }
+            catch { lastError = Self.code(error); provider.reportCall(with: id, endedAt: nil, reason: .failed) }
+            callID = nil; ending = false
+        }
+        guard audioActive, deactivationWaiter == nil else { return }
+        let current = generation
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            deactivationWaiter = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, self.generation == current, let waiter = self.deactivationWaiter else { return }
+                self.deactivationWaiter = nil
+                self.steps.append("deactivate_timeout")
+                waiter.resume()
+            }
+        }
+    }
+
+    private func request(_ action: CXAction) async throws {
+        let transaction = CXTransaction(action: action)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            controller.request(transaction) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    /// Código de error sin datos: dominio corto y número.
+    private static func code(_ error: Error) -> String {
+        let value = error as NSError
+        return "\(value.domain.split(separator: ".").last ?? "unknown")_\(value.code)"
+    }
+}
+
+extension WatchCallKit: @preconcurrency CXProviderDelegate {
+    func providerDidReset(_ provider: CXProvider) {
+        steps.append("reset"); audioActive = false; callID = nil
+        if let waiter = activationWaiter { activationWaiter = nil; waiter.resume(throwing: WatchVoiceFailure.callkit) }
+        if let waiter = deactivationWaiter { deactivationWaiter = nil; waiter.resume() }
+        onSystemEnd?()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: []) }
+        catch { lastError = "category"; action.fail(); return }
+        provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+        steps.append("start_performed")
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        let external = !ending && action.callUUID == callID
+        if action.callUUID == callID { callID = nil }
+        steps.append(external ? "ended_by_system" : "end_performed")
+        action.fulfill()
+        if external { onSystemEnd?() }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        action.fulfill()
+        onSystemMute?(action.isMuted)
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        audioActive = true; steps.append("did_activate")
+        if let waiter = activationWaiter { activationWaiter = nil; waiter.resume() }
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        audioActive = false; steps.append("did_deactivate")
+        if let waiter = deactivationWaiter { deactivationWaiter = nil; waiter.resume() }
+    }
+}
+/// Una conversación con Dot hecha desde el reloj: lo que dijo cada uno según la
+/// transcripción que llega durante la llamada. Solo se guarda en el reloj.
+struct DotConversation: Codable, Identifiable, Hashable, Sendable {
+    struct Line: Codable, Hashable, Sendable {
+        enum Speaker: String, Codable, Sendable { case me, dot }
+        var speaker: Speaker
+        var text: String
+    }
+    var id: UUID
+    var startedAt: Date
+    var endedAt: Date?
+    var lines: [Line]
+}
+
+/// Reúne la transcripción a partir de los eventos de Dot (formato de la API
+/// Realtime). Cada intervención queda en el orden en que apareció por primera vez.
+/// Solo toma lo hablado: tu voz transcrita y la voz o el texto de Dot.
+struct DotTranscriptCollector {
+    private var order: [String] = []
+    private var speakers: [String: DotConversation.Line.Speaker] = [:]
+    private var texts: [String: String] = [:]
+    private var finals: Set<String> = []
+    private var openAnonymous: [DotConversation.Line.Speaker: String] = [:]
+    private var anonymous = 0
+
+    var lines: [DotConversation.Line] {
+        order.compactMap { id in
+            let text = (texts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let speaker = speakers[id] else { return nil }
+            return DotConversation.Line(speaker: speaker, text: text)
+        }
+    }
+
+    /// true si el evento traía texto de la conversación.
+    mutating func consume(_ event: [String: Any]) -> Bool {
+        let type = event["type"] as? String ?? ""
+        let itemID = event["item_id"] as? String
+        switch type {
+        case "input_transcript.added":
+            return addPiece(.me, (event["item"] as? [String: Any])?["text"] as? String)
+        case "output_transcript.added":
+            return addPiece(.dot, (event["item"] as? [String: Any])?["text"] as? String)
+        case "turn.done":
+            guard let turn = event["turn"] as? [String: Any], let role = turn["role"] as? String,
+                  role == "user" || role == "assistant" else { return false }
+            return finishTurn(role == "user" ? .me : .dot, turn["transcript"] as? String)
+        case "input_audio_buffer.committed":
+            if let itemID { reserve(itemID, .me) }
+            return false
+        case "conversation.item.input_audio_transcription.delta":
+            return append(itemID, .me, event["delta"] as? String)
+        case "conversation.item.input_audio_transcription.completed":
+            return finish(itemID, .me, event["transcript"] as? String)
+        case "response.audio_transcript.delta", "response.output_audio_transcript.delta",
+             "response.text.delta", "response.output_text.delta":
+            return append(itemID, .dot, event["delta"] as? String)
+        case "response.audio_transcript.done", "response.output_audio_transcript.done":
+            return finish(itemID, .dot, event["transcript"] as? String)
+        case "response.text.done", "response.output_text.done":
+            return finish(itemID, .dot, event["text"] as? String)
+        default:
+            // Eventos con el elemento entero: conversation.item.*, response.output_item.done, response.done.
+            var found = false
+            if let item = event["item"] as? [String: Any] { found = consume(item: item) || found }
+            if let output = (event["response"] as? [String: Any])?["output"] as? [[String: Any]] {
+                for item in output { found = consume(item: item) || found }
+            }
+            return found
+        }
+    }
+
+    private mutating func consume(item: [String: Any]) -> Bool {
+        guard let id = item["id"] as? String, let role = item["role"] as? String else { return false }
+        let content = item["content"] as? [[String: Any]] ?? []
+        let speaker: DotConversation.Line.Speaker
+        let parts: [String]
+        switch role {
+        case "user":
+            // Solo la voz transcrita: el texto escrito de un usuario puede ser contexto interno.
+            speaker = .me
+            parts = content.filter { ($0["type"] as? String) == "input_audio" }.compactMap { $0["transcript"] as? String }
+        case "assistant":
+            speaker = .dot
+            parts = content.compactMap { ($0["transcript"] as? String) ?? ($0["text"] as? String) }
+        default:
+            return false
+        }
+        reserve(id, speaker)
+        let text = parts.joined(separator: " ")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return finish(id, speaker, text)
+    }
+
+    private var openTurn: [DotConversation.Line.Speaker: String] = [:]
+    private var lastTurn: [DotConversation.Line.Speaker: String] = [:]
+    private var lastPieceSpeaker: DotConversation.Line.Speaker?
+
+    /// Trozo de transcripción de Dot (`*_transcript.added`). Si repite o amplía lo
+    /// que ya había, lo sustituye; si no, lo añade al turno abierto de quien habla.
+    private mutating func addPiece(_ speaker: DotConversation.Line.Speaker, _ text: String?) -> Bool {
+        guard let text, !text.isEmpty else { return false }
+        // Dot no siempre cierra el turno: si ha hablado el otro, esto es un turno nuevo.
+        if let other = lastPieceSpeaker, other != speaker { openTurn[speaker] = nil }
+        lastPieceSpeaker = speaker
+        if let id = openTurn[speaker] {
+            let current = texts[id] ?? ""
+            if text.hasPrefix(current) { texts[id] = text }
+            else if current.hasSuffix(text) { return false }
+            else { texts[id] = current + text }
+            return true
+        }
+        if let id = lastTurn[speaker], let current = texts[id], current == text || current.hasSuffix(text) { return false }
+        let id = newTurn(speaker)
+        texts[id] = text
+        openTurn[speaker] = id
+        return true
+    }
+
+    /// Fin de turno (`turn.done`): la frase completa sustituye a los trozos.
+    private mutating func finishTurn(_ speaker: DotConversation.Line.Speaker, _ text: String?) -> Bool {
+        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // El turno abierto, o el último de quien habla si aún no se había cerrado.
+        if let id = openTurn[speaker] ?? lastTurn[speaker].flatMap({ finals.contains($0) ? nil : $0 }) {
+            openTurn[speaker] = nil
+            finals.insert(id)
+            let current = texts[id] ?? ""
+            if !trimmed.isEmpty, !(current.hasPrefix(trimmed) && current.count > trimmed.count) { texts[id] = trimmed }
+            return !(texts[id] ?? "").isEmpty
+        }
+        guard !trimmed.isEmpty else { return false }
+        if let id = lastTurn[speaker], (texts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed { return false }
+        let id = newTurn(speaker)
+        texts[id] = trimmed
+        finals.insert(id)
+        return true
+    }
+
+    private mutating func newTurn(_ speaker: DotConversation.Line.Speaker) -> String {
+        anonymous += 1
+        let id = "turno-\(anonymous)"
+        reserve(id, speaker)
+        lastTurn[speaker] = id
+        return id
+    }
+
+    private mutating func key(_ id: String?, _ speaker: DotConversation.Line.Speaker) -> String {
+        if let id { return id }
+        if let open = openAnonymous[speaker] { return open }
+        anonymous += 1
+        let open = "sin-id-\(anonymous)"
+        openAnonymous[speaker] = open
+        return open
+    }
+
+    private mutating func reserve(_ id: String, _ speaker: DotConversation.Line.Speaker) {
+        guard speakers[id] == nil else { return }
+        order.append(id); speakers[id] = speaker; texts[id] = ""
+    }
+
+    private mutating func append(_ id: String?, _ speaker: DotConversation.Line.Speaker, _ delta: String?) -> Bool {
+        guard let delta, !delta.isEmpty else { return false }
+        let id = key(id, speaker)
+        reserve(id, speaker)
+        guard !finals.contains(id) else { return false }
+        texts[id, default: ""] += delta
+        return true
+    }
+
+    private mutating func finish(_ id: String?, _ speaker: DotConversation.Line.Speaker, _ text: String?) -> Bool {
+        let resolved = key(id, speaker)
+        if id == nil { openAnonymous[speaker] = nil }
+        reserve(resolved, speaker)
+        finals.insert(resolved)
+        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return !(texts[resolved] ?? "").isEmpty }
+        texts[resolved] = trimmed
+        return true
+    }
+}
+
+/// Las conversaciones guardadas en el reloj, una por archivo, las más recientes primero.
+@MainActor final class WatchCallHistory: ObservableObject {
+    static let shared = WatchCallHistory()
+    @Published private(set) var conversations: [DotConversation] = []
+    private let directory = URL.applicationSupportDirectory.appendingPathComponent("Conversaciones", isDirectory: true)
+    private static let limit = 100
+
+    private init() { load() }
+
+    func load() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        conversations = files.filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(DotConversation.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    func save(_ conversation: DotConversation) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(conversation)
+                .write(to: file(conversation.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch { return }
+        if let index = conversations.firstIndex(where: { $0.id == conversation.id }) { conversations[index] = conversation }
+        else { conversations.insert(conversation, at: 0) }
+        if conversations.count > Self.limit { delete(conversations.dropFirst(Self.limit).map(\.id)) }
+    }
+
+    func delete(_ ids: [UUID]) {
+        for id in ids { try? FileManager.default.removeItem(at: file(id)) }
+        conversations.removeAll { ids.contains($0.id) }
+    }
+
+    private func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
 }
 #endif

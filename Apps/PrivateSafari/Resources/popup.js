@@ -35,7 +35,7 @@ const messages = {
   sign_in_first: "Sign in to ChatGPT in this Safari tab, then try again.",
   unsupported_session: "This browser session format is not supported by the private setup yet.",
   sign_out_first: "Sign out in the Dot app before connecting a different account.",
-  access_unavailable: "This browser sign-in could not reach your existing Dot. No sign-in was saved.",
+  access_unavailable: "Dot no pudo completar la vinculación. La extensión no guardó el inicio de sesión.",
   invalid_session: "The sign-in could not be transferred. Please try again."
 };
 
@@ -51,11 +51,14 @@ connect.addEventListener("click", async () => {
     status.textContent = "Checking access to your Dot…";
     const response = await browser.runtime.sendNativeMessage("dev.dotwatch.app", {operation: "connect", credentials: result.credentials});
     // Never put the token in a URL, DOM, console, storage API or error message.
-    if (response?.ok !== true) throw {code: response?.code ?? "invalid_session"};
+    if (response?.ok !== true) throw {code: response?.code ?? "invalid_session", detalle: response?.detalle};
     status.textContent = "Ready. Return to Dot to save this sign-in in Keychain and see your character.";
     returnLink.hidden = false;
   } catch (error) {
-    status.textContent = messages[error?.code] ?? "Private setup could not finish. Please try again.";
+    const mensaje = messages[error?.code] ?? "Private setup could not finish. Please try again.";
+    status.textContent = typeof error?.detalle === "string" && error.code === "access_unavailable"
+      ? `${mensaje} ${error.detalle}`
+      : mensaje;
     connect.disabled = false;
   }
 });

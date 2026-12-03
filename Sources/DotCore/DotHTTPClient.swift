@@ -42,15 +42,15 @@ public final class DotHTTPClient: Sendable {
         guard response["thread"]["id"].string == dot.threadID else { throw DotError.identityMismatch }
     }
 
-    public func snapshot(_ dot: DotIdentity) async throws -> Data {
-        try EndpointPolicy.validateSnapshot(dot.snapshotURL)
+    public func snapshot(_ snapshot: DotIdentity.Snapshot) async throws -> Data {
+        try EndpointPolicy.validateSnapshot(snapshot.url)
         // Signed asset URLs are sufficient. Never send account authorization to the CDN.
-        var request = URLRequest(url: dot.snapshotURL)
+        var request = URLRequest(url: snapshot.url)
         request.httpMethod = "GET"
         let (data, response) = try await session.data(for: request)
         try Self.check(response)
         guard data.count <= 16 * 1024 * 1024 else { throw DotError.invalidResponse }
-        guard Self.sha256(data) == dot.snapshotSHA256 else { throw DotError.snapshotMismatch }
+        guard Self.sha256(data) == snapshot.sha256 else { throw DotError.snapshotMismatch }
         return data
     }
 
@@ -77,8 +77,26 @@ public final class DotHTTPClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try body.encoded()
         }
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw DotError.invalidResponse }
+        let label = DotHTTPDiagnostics.label(url), host = url.host ?? ""
+        let metrics = DotHTTPMetricsCollector()
+        let data: Data, received: URLResponse
+        do { (data, received) = try await session.data(for: request, delegate: metrics) }
+        catch {
+            var entry: [String: Any] = ["request": label, "host": host,
+                                        "error": (error as? URLError).map { "network_\($0.code.rawValue)" } ?? "other"]
+            entry.merge(metrics.summary) { current, _ in current }
+            DotHTTPDiagnostics.shared.record(entry)
+            throw error
+        }
+        guard let response = received as? HTTPURLResponse else { throw DotError.invalidResponse }
+        var entry: [String: Any] = ["request": label, "host": host, "status": response.statusCode, "bytes": data.count,
+            "content_type": response.value(forHTTPHeaderField: "Content-Type") ?? "",
+            "server": response.value(forHTTPHeaderField: "Server") ?? "",
+            "via": response.value(forHTTPHeaderField: "Via") ?? "",
+            "cloudflare_ray": response.value(forHTTPHeaderField: "CF-Ray") != nil]
+        if response.statusCode >= 400 { entry["error_body"] = DotHTTPDiagnostics.errorBodyPrefix(data) }
+        entry.merge(metrics.summary) { current, _ in current }
+        DotHTTPDiagnostics.shared.record(entry)
         guard data.count <= 8 * 1024 * 1024 else { throw DotError.invalidResponse }
         return (data, response)
     }

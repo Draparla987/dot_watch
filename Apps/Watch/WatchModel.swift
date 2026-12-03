@@ -4,7 +4,7 @@ import DotCompanion
 
 @MainActor final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var character: UIImage?
-    @Published private(set) var message = "Open Dot on your iPhone to sync your character."
+    @Published private(set) var message = "Abre Dot en el iPhone para sincronizar tu Dot."
     @Published private(set) var phoneReachable = false
     private var store: WatchCharacterStore?
     private let session = WCSession.default
@@ -13,14 +13,14 @@ import DotCompanion
     var voicePairing: CharacterPairing? { store?.context }
     @Published private(set) var watchSignInReady = false
     @Published private(set) var syncingSignIn = false
-    @Published private(set) var signInMessage = "Sync Watch sign-in once from your iPhone."
+    @Published private(set) var signInMessage = "Abre Dot en el iPhone para vincular el reloj."
     #endif
 
     override init() {
         super.init()
         if ReadmeDemo.enabled {
             character = UIImage(named: "ReadmeDemoDot")
-            message = "Demo preview · no account connected"
+            message = "Demostración sin cuenta"
             return
         }
         do {
@@ -29,7 +29,7 @@ import DotCompanion
             #endif
             store = try WatchCharacterStore(directory: URL.applicationSupportDirectory.appendingPathComponent("DotCharacter", isDirectory: true))
             updateImage()
-        } catch { message = "Your cached character could not load. Please sync again." }
+        } catch { message = "No se pudo cargar tu Dot. Vuelve a sincronizar." }
         if WCSession.isSupported() {
             session.delegate = self
             session.activate()
@@ -38,7 +38,7 @@ import DotCompanion
 
     func refresh() {
         guard session.activationState == .activated else {
-            message = "Connecting to your iPhone…"; return
+            message = "Conectando con el iPhone…"; return
         }
         phoneReachable = session.isReachable
         if let context = session.receivedApplicationContext["dot-character-state"] as? Data { receive(context) }
@@ -49,12 +49,12 @@ import DotCompanion
         }
         #endif
         guard phoneReachable else {
-            message = character == nil ? "Open Dot on your iPhone to sync your character." : "Showing your saved Dot. Open Dot on your iPhone to refresh."
+            message = character == nil ? "Abre Dot en el iPhone para sincronizar tu Dot." : "Mostrando tu Dot guardado. Abre Dot en el iPhone para actualizarlo."
             return
         }
-        message = "Syncing with your iPhone…"
+        message = "Sincronizando con el iPhone…"
         session.sendMessageData(Data("refresh-character-v1".utf8), replyHandler: nil) { @Sendable [weak self] _ in
-            Task { @MainActor in self?.message = "Open Dot on both devices to retry sync." }
+            Task { @MainActor in self?.message = "Abre Dot en los dos dispositivos y vuelve a sincronizar." }
         }
     }
 
@@ -70,7 +70,7 @@ import DotCompanion
             #endif
             updateImage()
         } catch PairingError.staleTransfer { /* Late context cannot undo sign-out. */ }
-        catch { message = "Character sync could not finish. Please try again." }
+        catch { message = "No se pudo sincronizar tu Dot. Vuelve a intentarlo." }
     }
 
     private func receive(image: Data, state: Data) {
@@ -79,7 +79,7 @@ import DotCompanion
             try store.receiveImage(image, state: CharacterPairing.decode(state))
             updateImage()
         } catch PairingError.staleTransfer { /* Ignore obsolete artwork. */ }
-        catch { message = "Character sync could not finish. Please try again." }
+        catch { message = "No se pudo sincronizar tu Dot. Vuelve a intentarlo." }
     }
 
     private func updateImage() {
@@ -97,7 +97,7 @@ import DotCompanion
         #else
         let credentialsStored = false, voiceAvailable = false
         #endif
-        message = character == nil ? "Open Dot on your iPhone to sync your character." : "Your Dot · saved on this Watch"
+        message = character == nil ? "Abre Dot en el iPhone para sincronizar tu Dot." : "Tu Dot está guardado en el reloj"
         let report: [String: Any] = ["schema": 2, "authentic_character_loaded": character != nil,
                                     "voice_available": voiceAvailable, "credentials_stored": credentialsStored,
                                     "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"]
@@ -109,7 +109,7 @@ import DotCompanion
     #if PERSONAL_DIAGNOSTICS
     func syncSignIn() async {
         guard !syncingSignIn, voice.canSyncSignIn else { return }
-        syncingSignIn = true; signInMessage = "Syncing encrypted Watch sign-in…"
+        syncingSignIn = true; signInMessage = "Vinculando el reloj…"
         defer { syncingSignIn = false }
         do {
             let key = try PrivateWatchKeychain.key()
@@ -122,9 +122,9 @@ import DotCompanion
             guard store?.context == grant.pairing else { throw PrivateWatchError.stale }
             try PrivateWatchKeychain.save(PrivateWatchRecord(grant: grant, credential: value))
             updateImage()
-            signInMessage = "Watch sign-in saved · phone can stay locked"
+            signInMessage = "Reloj vinculado. Ya puedes bloquear el iPhone."
         } catch {
-            signInMessage = "Open Dot on iPhone, then retry Sync Watch sign-in."
+            signInMessage = "Abre Dot en el iPhone y vuelve a tocar Vincular reloj."
         }
     }
 
@@ -139,7 +139,7 @@ import DotCompanion
             try await voice.releaseForHandover()
             try PrivateWatchKeychain.save(PrivateWatchRecord(grant: grant, credential: nil))
             updateImage()
-            signInMessage = "Voice moved to iPhone · sync again to use Watch"
+            signInMessage = "La voz está en el iPhone. Vuelve a vincular para llamar desde el reloj."
             reply.send(PrivateWatchMessage(.ack, requestID: message.requestID, grant: grant))
         } catch {
             reply.send(PrivateWatchMessage(.failed, requestID: message.requestID, error: .release))

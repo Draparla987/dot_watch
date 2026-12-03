@@ -14,10 +14,11 @@ import WatchAudioKit
     private var inputFormat: AVAudioFormat?
     private var inputFrames = StreamingPCMFramer()
     private var heldBuffers: [UUID: AVAudioPCMBuffer] = [:]
-    private var connectingBuffer: AVAudioPCMBuffer?
     private let playbackFrames = PlaybackFrameCounter()
     private var tapInstalled = false
     private var sessionActive = false
+    /// La sesión de audio la activa y desactiva CallKit, no esta clase.
+    private var systemSession = false
     private var activating = false
     private var started = false
     private var muted = true
@@ -34,26 +35,49 @@ import WatchAudioKit
     private var finalDroppedCaptureFrames = 0
     var fullyClosed: Bool { !sessionActive && !activating && engine == nil }
 
-    func prepare() async throws {
+    private(set) var startupSteps: [String] = []
+    var onStartupStep: (() -> Void)?
+
+    private func markStartup(_ step: String) {
+        startupSteps.append(step)
+        onStartupStep?()
+    }
+
+    /// `systemSession`: CallKit ya configuró y activó la sesión de audio de la llamada.
+    func prepare(systemSession: Bool = false) async throws {
+        markStartup("microphone_permission")
         guard await AVAudioApplication.requestRecordPermission() else { throw WatchVoiceFailure.permission }
         try Task.checkCancellation()
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [])
-        activating = true
-        defer { activating = false }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            session.activate(options: []) { @Sendable active, _ in
-                if active { continuation.resume() }
-                else { continuation.resume(throwing: WatchVoiceFailure.audio) }
+        if systemSession {
+            markStartup("callkit_session")
+            self.systemSession = true
+            sessionActive = true
+        } else {
+            let session = AVAudioSession.sharedInstance()
+            markStartup("session_category")
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [])
+            activating = true
+            defer { activating = false }
+            markStartup("session_activate")
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                session.activate(options: []) { @Sendable active, _ in
+                    if active { continuation.resume() }
+                    else { continuation.resume(throwing: WatchVoiceFailure.audio) }
+                }
             }
+            sessionActive = true
         }
-        sessionActive = true
         try Task.checkCancellation()
+        markStartup("codec_init")
         let codec = try NativeOpusCodec()
         self.codec = codec
         let engine = AVAudioEngine()
         self.engine = engine
-        try engine.inputNode.setVoiceProcessingEnabled(true)
+        markStartup("voice_processing_disable")
+        try engine.inputNode.setVoiceProcessingEnabled(false)
+        guard !engine.inputNode.isVoiceProcessingEnabled else { throw WatchVoiceFailure.audio }
+        markStartup("voice_processing_disabled")
+        markStartup("capture_format")
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard (1...2).contains(format.channelCount), format.commonFormat == .pcmFormatFloat32,
               !format.isInterleaved,
@@ -65,44 +89,39 @@ import WatchAudioKit
         let capture = try StreamingCaptureBuffer(sampleRate: format.sampleRate)
         capture.setMuted(true)
         self.capture = capture
+        markStartup("input_tap_install")
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format,
                                    block: StreamingCaptureBuffer.tap(into: capture))
         tapInstalled = true
+        markStartup("player_connect")
         let player = AVAudioPlayerNode()
         self.player = player
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: codec.pcmFormat)
+        markStartup("engine_prepare")
         engine.prepare()
     }
 
-    func enable(muted: Bool) throws {
-        guard let engine, sessionActive else { throw WatchVoiceFailure.audio }
-        stopConnectingTone()
-        if !started { try engine.start(); player?.play(); started = true }
-        setMuted(muted)
-    }
-    /// Local ringback only. The input tap discards samples while connecting,
-    /// and no RTP is sent until the authenticated session is ready.
-    func startConnectingTone() throws {
-        guard let engine, let player, let codec, sessionActive, connectingBuffer == nil else { throw WatchVoiceFailure.audio }
+    // Mantiene el arranque previo a la conexión y la captura silenciada.
+    // El reproductor solo recibe muestras cuando llega audio de la llamada.
+    func startMuted() throws {
+        guard let engine, let player, sessionActive else { throw WatchVoiceFailure.audio }
         setMuted(true)
-        let frames = ConnectingTone.frameCount
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: codec.pcmFormat, frameCapacity: AVAudioFrameCount(frames)),
-              let samples = buffer.floatChannelData?[0] else { throw WatchVoiceFailure.audio }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        for index in 0..<frames { samples[index] = ConnectingTone.sample(at: index) }
-        connectingBuffer = buffer
-        player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
-        if !started { try engine.start(); started = true }
+        markStartup("engine_start")
+        try engine.start()
+        started = true
+        markStartup("engine_started")
+        markStartup("player_start")
         player.play()
+        markStartup("player_started")
     }
-    private func stopConnectingTone() {
-        guard let buffer = connectingBuffer else { return }
-        player?.stop()
-        connectingBuffer = nil
-        buffer.floatChannelData?[0].update(repeating: 0, count: Int(buffer.frameLength))
-        if started { player?.play() }
+
+    func enable(muted: Bool) throws {
+        guard started, sessionActive else { throw WatchVoiceFailure.audio }
+        setMuted(muted)
+        markStartup("call_audio_enabled")
     }
+
     func setMuted(_ muted: Bool) {
         self.muted = muted
         capture?.setMuted(muted)
@@ -165,7 +184,11 @@ import WatchAudioKit
         guard let output = AVAudioPCMBuffer(pcmFormat: codec.pcmFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = output.floatChannelData?[0] else { throw WatchVoiceFailure.audio }
         output.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: $0.count) }
+        // El altavoz del reloj se queda corto: sube la voz de Dot unos 6 dB con
+        // un limitador suave (tanh), que deja pasar igual la voz baja y frena los picos.
+        samples.withUnsafeBufferPointer { source in
+            for index in source.indices { channel[index] = Self.boosted(source[index]) }
+        }
         let id = UUID(), frames = samples.count
         if playbackFrames.frames == 0, playedFrames > 0 { emptyPlaybackRefills += 1 }
         heldBuffers[id] = output
@@ -183,17 +206,24 @@ import WatchAudioKit
         }
     }
 
+    private static let playbackGain: Float = 2
+    private static let playbackNormalizer: Float = 1 / tanh(playbackGain)
+    /// Ganancia ×2 para la voz baja (≈ +6 dB); una señal a escala completa sigue en 1.
+    static func boosted(_ sample: Float) -> Float { tanh(playbackGain * sample) * playbackNormalizer }
+
     @discardableResult func close() -> Bool {
         finalDroppedCaptureFrames = capture?.droppedFrames ?? finalDroppedCaptureFrames
         capture?.close(); capture = nil
         if tapInstalled { engine?.inputNode.removeTap(onBus: 0); tapInstalled = false }
-        stopConnectingTone()
         player?.stop(); player?.reset(); player = nil
         engine?.stop(); engine?.reset(); engine = nil
         for buffer in heldBuffers.values { buffer.floatChannelData?[0].update(repeating: 0, count: Int(buffer.frameLength)) }
         heldBuffers.removeAll(); playbackFrames.clear(); level = 0; started = false
         clearInput(); codec?.reset(); codec = nil; resampler = nil
-        if sessionActive {
+        if sessionActive && systemSession {
+            // CallKit desactiva la sesión al terminar la llamada del sistema.
+            sessionActive = false; systemSession = false
+        } else if sessionActive {
             do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation); sessionActive = false }
             catch { /* Retry End; never acknowledge a still-active audio session. */ }
         }
@@ -204,5 +234,5 @@ import WatchAudioKit
     }
 }
 
-enum WatchVoiceFailure: String, Error { case permission, audio, noPairing, phone, transport, lease, stopped }
+enum WatchVoiceFailure: String, Error { case permission, audio, noPairing, phone, transport, lease, stopped, callkit }
 #endif

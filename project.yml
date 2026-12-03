@@ -231,7 +231,7 @@ targets:
     sources: [Apps/WatchComplication]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.dotwatch.app.watch.complication
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dotwatch.app.watch.esfera
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES

@@ -76,5 +76,7 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>DotPrivateStagingAccessGroup</key>
+	<string>$(AppIdentifierPrefix)dev.dotwatch.app.private-setup</string>
 </dict>
 </plist>

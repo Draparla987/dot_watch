@@ -30,9 +30,7 @@ enum CredentialStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw DotError.invalidCredentials }
         let staging = URL.documentsDirectory.appendingPathComponent("paired-session.json")
         if FileManager.default.fileExists(atPath: staging.path) { try FileManager.default.removeItem(at: staging) }
-        if let browser = BrowserStagingLocation.url, FileManager.default.fileExists(atPath: browser.path) {
-            try FileManager.default.removeItem(at: browser)
-        }
+        try BrowserStagingLocation.clear()
     }
 
     /// Development bootstrap transferred over the trusted device connection. Consume
@@ -40,11 +38,16 @@ enum CredentialStore {
     static func importPairedSessionIfPresent() throws {
         let usb = URL.documentsDirectory.appendingPathComponent("paired-session.json")
         #if PERSONAL_DIAGNOSTICS
-        let urls = [usb, BrowserStagingLocation.url].compactMap { $0 }.filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !urls.isEmpty else { return }
-        defer { for url in urls { try? FileManager.default.removeItem(at: url) } }
-        guard urls.count == 1, let url = urls.first else { throw DotError.invalidCredentials }
-        let transfer = try PrivateCredentialTransfer(data: Data(contentsOf: url), existingAccountID: read()?.accountID)
+        let hasUSBTransfer = FileManager.default.fileExists(atPath: usb.path)
+        let browserTransfer = try PrivateBrowserStaging.read()
+        guard hasUSBTransfer || browserTransfer != nil else { return }
+        defer {
+            if hasUSBTransfer { try? FileManager.default.removeItem(at: usb) }
+            if browserTransfer != nil { try? BrowserStagingLocation.clear() }
+        }
+        if hasUSBTransfer && browserTransfer != nil { throw DotError.invalidCredentials }
+        let source = try browserTransfer ?? Data(contentsOf: usb)
+        let transfer = try PrivateCredentialTransfer(data: source, existingAccountID: read()?.accountID)
         let data = try transfer.canonicalData()
         var attributes = query
         attributes[kSecValueData as String] = data
@@ -62,8 +65,8 @@ enum CredentialStore {
 
     static var privateTransferPending: Bool {
         #if PERSONAL_DIAGNOSTICS
-        [URL.documentsDirectory.appendingPathComponent("paired-session.json"), BrowserStagingLocation.url]
-            .compactMap { $0 }.contains { FileManager.default.fileExists(atPath: $0.path) }
+        FileManager.default.fileExists(atPath: URL.documentsDirectory.appendingPathComponent("paired-session.json").path)
+            || (try? PrivateBrowserStaging.read()) != nil
         #else
         false
         #endif

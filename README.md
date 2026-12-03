@@ -1,4 +1,76 @@
-# Dot Watch
+# Dot en el Apple Watch (versión en español)
+
+Llama a tu **Dot de ChatGPT** desde el Apple Watch y habla con él por voz, sin sacar el iPhone. Es tu mismo Dot: la misma cuenta, la misma conversación y el mismo personaje.
+
+Esta versión parte del proyecto [stonethunk/dot_watch](https://github.com/stonethunk/dot_watch) (licencia MIT) y le añade:
+
+- **Llamadas que aguantan en el reloj.** watchOS solo deja usar la red de voz durante una llamada del sistema, así que la conversación se registra como llamada (CallKit). Probada con una llamada de más de 12 minutos sin cortes.
+- **Arranque fiable de la llamada.** El certificado de seguridad se genera en segundo plano y el audio se negocia a la vez que la llamada, como hace el iPhone.
+- **Voz de Dot más alta**, con un limitador suave para que no sature.
+- **Complicación para la esfera** con la bola de Dot, dibujada sin imágenes. Al tocarla abre Dot y empieza la llamada.
+- **Historial de conversaciones** en el reloj: cada llamada se guarda con lo que dijiste tú y lo que respondió Dot, y se lee como un chat en «Conversaciones». Solo se guarda en el reloj; se borra deslizando.
+- **Interfaz del reloj en español** y diagnóstico sin datos personales para encontrar fallos.
+
+> **Aviso.** Es un prototipo experimental y no es una app oficial de OpenAI ni de Apple. Usa conexiones de ChatGPT no documentadas, que pueden dejar de funcionar en cualquier momento. Cada persona debe usar su propia cuenta y su propio Dot. Nunca compartas tu sesión ni la pegues en ningún sitio.
+
+## Qué necesitas
+
+- Un Mac con **Xcode 27** o posterior y Python 3.
+- Un **iPhone con iOS 26.4** o posterior y un **Apple Watch con watchOS 26** o posterior, emparejados. Probado en un Apple Watch Series 7.
+- Una **cuenta de Apple en Xcode** (Xcode › Ajustes › Cuentas). Sirve el Apple ID gratuito, pero entonces las apps caducan a los 7 días y hay que volver a instalarlas desde Xcode.
+- El **modo de desarrollador** activado en el iPhone y en el reloj (Ajustes › Privacidad y seguridad › Modo de desarrollador).
+- Una cuenta de ChatGPT con Dot.
+
+## Instalación paso a paso
+
+1. **Descarga el proyecto y sus piezas externas.** El nombre de la carpeta debe ser `dot_watch`.
+
+   ```sh
+   git clone https://github.com/Draparla987/dot_watch.git
+   cd dot_watch
+   python3 tools/prepare_watch_transport.py
+   python3 tools/verify_watch_source.py
+   ```
+
+   El segundo y el tercer comando descargan el código de audio del reloj (WebRTC) de su origen y comprueban cada archivo. No se incluye en el repositorio por su licencia.
+
+2. **Pon tu equipo de Apple y un prefijo tuyo.** El equipo (Team ID) son 10 letras o números; lo ves en Xcode › Ajustes › Cuentas o en developer.apple.com. El prefijo tiene que ser único, por ejemplo `com.tunombre.dot`:
+
+   ```sh
+   python3 tools/configurar_firma.py --equipo TU_TEAM_ID --prefijo com.tunombre.dot
+   ```
+
+   Cambia los identificadores de las apps en tu copia y guarda el equipo en `Configuration/Local.xcconfig`, que Git ignora. No se conecta a nada.
+
+3. **Instala en el iPhone.** Abre `DotWatch.xcodeproj` en Xcode, elige el esquema **DotPrivate**, selecciona tu iPhone y pulsa ▶︎. La app del reloj va dentro: si no aparece sola en el reloj, instálala desde la app Watch del iPhone (Mis apps › Dot › Instalar). También puedes elegir el esquema **DotWatchPrivate** con el reloj como destino.
+
+4. **Activa la extensión de Safari** en el iPhone: Ajustes › Apps › Safari › Extensiones › **Dot Private Sign-in**. Actívala y permite el acceso a chatgpt.com.
+
+5. **Vincula tu cuenta.**
+   1. En Safari del iPhone, entra en [chatgpt.com](https://chatgpt.com) con tu cuenta. La contraseña la gestiona OpenAI; Dot no la ve.
+   2. En el menú de la página de Safari (el icono de extensiones de la barra de direcciones), toca **Dot Private Sign-in** y luego **Connect this account to Dot**.
+   3. Vuelve a la app Dot del iPhone: comprobará tu cuenta y mostrará tu Dot.
+
+6. **Vincula el reloj.** Con el iPhone cerca, abre Dot en el reloj y toca **Vincular reloj**. El iPhone le manda la sesión cifrada; después el reloj llama por su cuenta, por wifi (o datos móviles si tu reloj los tiene), aunque el iPhone esté bloqueado.
+
+7. **Llama.** Toca **Llamar a Dot** en el reloj, o añade la complicación de Dot a tu esfera y toca la bola. La llamada aparece como una llamada del sistema; cuelga desde ahí o con **Colgar**. Tarda unos segundos en conectar.
+
+## Cuando algo falla
+
+- **La sesión caduca.** No se renueva sola: repite el paso 5 y vuelve a tocar **Vincular reloj**.
+- **Con Apple ID gratuito**, a los 7 días la app deja de abrirse: vuelve al paso 3.
+- **Si una llamada se corta o no arranca**, la app guarda un informe sin datos personales en su carpeta del reloj (`Documents/voice-diagnostics.json`); puedes descargarlo desde Xcode › Window › Devices and Simulators.
+- **La complicación sale como un círculo gris:** quítala de la esfera y vuelve a ponerla.
+
+## Privacidad
+
+La sesión de ChatGPT se guarda solo en el llavero del iPhone y del reloj, nunca en archivos ni en el repositorio. El historial de conversaciones solo existe en tu reloj. Los informes de diagnóstico guardan contadores y nombres de pasos, nunca el contenido de lo que hablas.
+
+---
+
+*Lo que sigue es el README original de stonethunk/dot_watch, en inglés. Describe el estado del proyecto en octubre de 2026; las mejoras de esta versión están arriba.*
+
+# Dot Watch (original README)
 
 Native iPhone, Apple Watch and CarPlay interfaces to your existing ChatGPT Dot: the same account, conversation and character. Built with Swift, SwiftUI and native audio, with iPhone-assisted Watch setup and Watch-owned voice sessions.
 

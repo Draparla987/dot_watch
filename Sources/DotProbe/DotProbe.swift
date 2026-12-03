@@ -32,11 +32,12 @@ struct DotProbe {
         if let index = args.firstIndex(of: "--snapshot-output"), args.indices.contains(index + 1) {
             let url = URL(fileURLWithPath: args[index + 1])
             guard !FileManager.default.fileExists(atPath: url.path) else { throw DotError.fileExists }
-            let bytes = try await client.snapshot(dot)
+            guard let snapshot = dot.snapshot else { throw DotError.unavailable }
+            let bytes = try await client.snapshot(snapshot)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
             guard FileManager.default.createFile(atPath: url.path, contents: bytes, attributes: [.posixPermissions: 0o600]) else { throw DotError.invalidResponse }
-            print("authentic_snapshot: hash_verified (\(dot.snapshotWidth)x\(dot.snapshotHeight), \(bytes.count) bytes)")
+            print("authentic_snapshot: hash_verified (\(snapshot.width)x\(snapshot.height), \(bytes.count) bytes)")
         }
         if mode == "socket-check" {
             let socket = DotSocket(credentials: credentials)

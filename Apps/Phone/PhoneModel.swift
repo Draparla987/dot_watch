@@ -130,10 +130,23 @@ extension PhoneModel: CarPlaySessionOwner {
             character = cache.load(dot: dot).flatMap(UIImage.init(data:))
             do {
                 setupStep = "appearance_refresh"
-                let data = try await http.snapshot(dot)
-                guard let image = UIImage(data: data) else { throw DotError.invalidResponse }
-                try cache.save(data, dot: dot)
-                character = image
+                if let snapshot = dot.snapshot {
+                    let data = try await http.snapshot(snapshot)
+                    guard let image = UIImage(data: data) else { throw DotError.invalidResponse }
+                    try cache.save(data, dot: dot, expectedHash: snapshot.sha256, version: snapshot.version)
+                    character = image
+                } else if character == nil {
+                    guard let icon = UIImage(named: "ReadmeDemoDot") else { throw DotError.invalidResponse }
+                    let size = CGSize(width: 160, height: 160)
+                    let image = UIGraphicsImageRenderer(size: size).image { _ in
+                        icon.draw(in: CGRect(origin: .zero, size: size))
+                    }
+                    guard let data = image.pngData() else { throw DotError.invalidResponse }
+                    let hash = DotHTTPClient.sha256(data)
+                    try cache.save(data, dot: dot, expectedHash: hash, version: hash)
+                    character = image
+                    message = "Dot está conectado. Se muestra una imagen de reserva."
+                }
                 syncCharacter(cache)
             } catch { setupFailure = safeFailure(error); message = "Dot is connected, but its appearance could not refresh." }
             setupStep = "ready"

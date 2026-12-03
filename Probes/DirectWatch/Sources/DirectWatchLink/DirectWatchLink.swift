@@ -392,6 +392,9 @@ private final class DatagramWire: Sendable {
         var errorFamily = "none"
         var errorCode = 0
         var errorOperation = "none"
+        var sentDatagrams = 0
+        var receivedDatagrams = 0
+        var interface = "unknown"
         var receiver: (@Sendable (Data) -> Void)?
     }
     private let state = Mutex(State())
@@ -400,13 +403,16 @@ private final class DatagramWire: Sendable {
     var failed: Bool { state.withLock { $0.failed } }
     var diagnostics: [String: Any] { state.withLock {
         ["state": $0.phase, "error_family": $0.errorFamily, "error_code": $0.errorCode,
-         "error_operation": $0.errorOperation, "pending_datagrams": $0.pending]
+         "error_operation": $0.errorOperation, "pending_datagrams": $0.pending,
+         "sent_datagrams": $0.sentDatagrams, "received_datagrams": $0.receivedDatagrams, "interface": $0.interface]
     } }
     func setReceiver(_ receiver: @escaping @Sendable (Data) -> Void) { state.withLock { $0.receiver = receiver } }
     func start() {
         connection.stateUpdateHandler = { [weak self] value in
             switch value {
-            case .ready: self?.state.withLock { $0.ready = true; $0.phase = "ready" }
+            case .ready:
+                let interface = self.map { Self.interfaceLabel($0.connection.currentPath) } ?? "unknown"
+                self?.state.withLock { $0.ready = true; $0.phase = "ready"; $0.interface = interface }
             case .failed(let error): self?.recordError(error, operation: "state")
             case .waiting(let error): self?.recordError(error, operation: "waiting", terminal: false)
             case .cancelled: self?.state.withLock { $0.failed = true; $0.phase = "cancelled" }
@@ -426,7 +432,7 @@ private final class DatagramWire: Sendable {
         }
         guard case .success = admission else { return admission }
         connection.send(content: Data(bytes), completion: .contentProcessed { [weak self] error in
-            self?.state.withLock { $0.pending -= 1 }
+            self?.state.withLock { $0.pending -= 1; if error == nil { $0.sentDatagrams += 1 } }
             if let error { self?.recordError(error, operation: "send") }
         })
         return .success(())
@@ -437,11 +443,24 @@ private final class DatagramWire: Sendable {
             guard let self else { return }
             if let error { self.recordError(error, operation: "receive"); return }
             if let data, data.count <= 2048 {
-                let receiver = self.state.withLock { $0.closed ? nil : $0.receiver }
+                let receiver = self.state.withLock { value -> (@Sendable (Data) -> Void)? in
+                    value.receivedDatagrams += 1
+                    return value.closed ? nil : value.receiver
+                }
                 receiver?(data)
             }
             self.receive()
         }
+    }
+    /// Tipo de red por la que sale el UDP, sin direcciones.
+    private static func interfaceLabel(_ path: NWPath?) -> String {
+        guard let path else { return "unknown" }
+        if path.usesInterfaceType(.wifi) { return "wifi" }
+        if path.usesInterfaceType(.cellular) { return "cellular" }
+        if path.usesInterfaceType(.wiredEthernet) { return "wired" }
+        if path.usesInterfaceType(.loopback) { return "loopback" }
+        if path.usesInterfaceType(.other) { return "other" }
+        return "none"
     }
     func close() {
         state.withLock { $0.closed = true; $0.receiver = nil }

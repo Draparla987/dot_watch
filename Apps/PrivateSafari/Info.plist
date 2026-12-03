@@ -27,5 +27,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).SafariWebExtensionHandler</string>
 	</dict>
+	<key>DotPrivateStagingAccessGroup</key>
+	<string>$(AppIdentifierPrefix)dev.dotwatch.app.private-setup</string>
 </dict>
 </plist>

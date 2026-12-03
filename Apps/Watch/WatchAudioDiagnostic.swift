@@ -11,7 +11,7 @@ import WatchAudioKit
         case viewClosed = "view_closed", interruption, outputRemoved = "output_removed", mediaReset = "media_reset"
     }
 
-    @Published private(set) var message = "Record five seconds, then hear them back. The sample stays on this Watch."
+    @Published private(set) var message = "Graba cinco segundos y escúchalos en el reloj."
     @Published private(set) var busy = false
     private var operation: Task<Void, Never>?
     private var engine: AVAudioEngine?
@@ -42,7 +42,7 @@ import WatchAudioKit
     func start() {
         guard operation == nil, !sessionActive else { return }
         busy = true
-        message = "Preparing microphone…"
+        message = "Preparando el micrófono…"
         evidence = ["schema": 2, "probe": "watch_local_audio", "network_opened": false,
                     "started_at": ISO8601DateFormatter().string(from: Date()),
                     "audio_file_written": false, "credentials_used": false,
@@ -57,7 +57,7 @@ import WatchAudioKit
         operation?.cancel()
         releaseAudio()
         busy = operation != nil || sessionActive
-        message = busy ? "Ending audio test…" : "Audio test ended. The sample was discarded."
+        message = busy ? "Terminando la prueba…" : "Prueba terminada. Se descartó la grabación."
         saveEvidence()
         // An outstanding system permission/activation callback must finish before
         // another test starts, so late activation cannot revive a stopped test.
@@ -75,7 +75,7 @@ import WatchAudioKit
             releaseAudio()
             operation = nil
             busy = sessionActive
-            if sessionActive { message = "Audio is off, but its session needs another stop. Tap Stop audio test." }
+            if sessionActive { message = "Audio apagado. Vuelve a tocar Parar prueba." }
             saveEvidence()
         }
         var phase = "permission"
@@ -123,7 +123,7 @@ import WatchAudioKit
             evidence["capture_started"] = true
             checkpoint("recording")
             for remaining in (1...5).reversed() {
-                message = "Recording: \(remaining) seconds. Keep your wrist raised."
+                message = "Grabando. Quedan \(remaining) segundos."
                 try await Task.sleep(for: .seconds(1))
             }
             var samples = recorder.take()
@@ -134,7 +134,7 @@ import WatchAudioKit
             guard !samples.isEmpty, !recorder.invalidInput else { throw ProbeError.capture }
             phase = "codec"
             checkpoint("codec")
-            message = "Checking audio…"
+            message = "Comprobando el audio…"
             let result = try await roundTrip(samples, sampleRate: format.sampleRate)
             playbackBuffer = result.buffer
             evidence["encoded_packets"] = result.packets
@@ -159,7 +159,7 @@ import WatchAudioKit
             playback.play()
             evidence["playback_started"] = true
             checkpoint("playing")
-            message = "Playing your sample…"
+            message = "Reproduciendo la grabación…"
             let deadline = ContinuousClock.now.advanced(by: .seconds(8))
             while !completed.withLock({ $0 }) {
                 try Task.checkCancellation()
@@ -168,31 +168,31 @@ import WatchAudioKit
             }
             evidence["playback_completed"] = true
             checkpoint("completed")
-            message = result.signalPresent ? "Audio test finished. Did you hear your voice?" : "The sample was very quiet. Try speaking closer."
+            message = result.signalPresent ? "Prueba terminada. ¿Has oído tu voz?" : "Se ha grabado muy bajo. Habla más cerca del reloj."
         } catch is CancellationError {
             evidence["cancelled"] = true
             evidence["cancelled_at"] = phase
             switch evidence["stop_reason"] as? String {
             case StopReason.screenDimmed.rawValue:
-                message = "Test stopped when the screen dimmed. Keep your wrist raised through playback and retry."
+                message = "La pantalla se atenuó. Mantén la muñeca levantada hasta terminar."
             case StopReason.appInactive.rawValue, StopReason.viewClosed.rawValue:
-                message = "Test stopped when Dot left the foreground. Keep Dot visible through playback and retry."
+                message = "La prueba se detuvo al salir de Dot. Mantén la app abierta y repítela."
             case StopReason.interruption.rawValue:
-                message = "Another audio activity interrupted the test. Retry when it ends."
+                message = "Otro audio interrumpió la prueba. Repítela cuando termine."
             case StopReason.outputRemoved.rawValue:
-                message = "The audio output disconnected. Reconnect it and retry."
+                message = "Se desconectó la salida de audio. Vuelve a conectarla y repite la prueba."
             case StopReason.mediaReset.rawValue:
-                message = "Watch audio restarted during the test. Please retry."
+                message = "El audio del reloj se reinició. Repite la prueba."
             default:
-                message = "Audio test ended. The sample was discarded."
+                message = "Prueba terminada. Se descartó la grabación."
             }
         } catch {
             evidence["failed_at"] = phase
             evidence["error"] = (error as? ProbeError)?.rawValue ?? (error as? WatchAudioError)?.rawValue ?? "audio_error"
             switch error as? ProbeError {
-            case .permission: message = "Allow microphone access in Watch Settings to run this test."
-            case .foreground: message = "Keep Dot open and your wrist raised for the audio test."
-            default: message = "Audio test could not finish. Please tell me this message."
+            case .permission: message = "Permite el acceso al micrófono en Ajustes del reloj."
+            case .foreground: message = "Mantén Dot abierto y la muñeca levantada durante la prueba."
+            default: message = "No se pudo terminar la prueba de audio."
             }
         }
     }
@@ -318,10 +318,10 @@ import WatchAudioKit
             report["decoded_frames"] = result.buffer.frameLength
             report["signal_present"] = result.signalPresent
             report["passed"] = callback.backgroundInvocation && samples.count == 48_000 && result.packets >= 49 && result.signalPresent
-            message = "Simulator audio callback check finished."
+            message = "Comprobación de audio del simulador terminada."
         } catch {
             report["error"] = (error as? ProbeError)?.rawValue ?? (error as? WatchAudioError)?.rawValue ?? "audio_error"
-            message = "Simulator audio check failed."
+            message = "Ha fallado la comprobación de audio del simulador."
         }
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) {
             try? data.write(to: URL.documentsDirectory.appendingPathComponent("simulator-audio-check.json"), options: .atomic)

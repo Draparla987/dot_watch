@@ -11,7 +11,22 @@ struct IdentityTests {
         let dot = try DotIdentity(primary: fixture())
         #expect(dot.threadID == "fixture-thread")
         #expect(dot.dotID == "fixture-dot")
-        #expect(dot.appearanceVersion.count == 64)
+        #expect(dot.snapshot?.version.count == 64)
+    }
+
+    @Test func verifiesDotWithoutArtwork() throws {
+        var root = try fixture().object!
+        var profile = root["profile"]!.object!
+        profile["avatar_manifest"] = nil
+        root["profile"] = .object(profile)
+        let dot = try DotIdentity(primary: .object(root))
+        #expect(dot.dotID == "fixture-dot")
+        #expect(dot.threadID == "fixture-thread")
+        #expect(dot.snapshot == nil)
+
+        profile["active_root_thread_id"] = .string("different-thread")
+        root["profile"] = .object(profile)
+        #expect(throws: DotError.identityMismatch) { try DotIdentity(primary: .object(root)) }
     }
 
     @Test func rejectsDifferentDotOrConversation() throws {

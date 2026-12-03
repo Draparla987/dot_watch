@@ -19,32 +19,56 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         }
         let reply = ReplyContext(context)
         Task {
+            var paso = "buscar tu Dot"
             do {
                 // Server authentication, Dot discovery and conversation validation
                 // establish actual access; locally decoded JWT claims are only a
                 // routing hint. This does not start voice or alter a conversation.
                 let http = DotHTTPClient(credentials: transfer.credentials)
                 let dot = try await http.discover()
+                paso = "verificar la conversación de tu Dot"
                 try await http.verifyThread(dot)
+                paso = "guardar la vinculación local"
                 try await BrowserStagingWorker.shared.stage(transfer)
                 reply.complete(code: "ready")
             } catch {
                 if (error as? DotError) == .accountChangeRequiresSignOut { reply.complete(code: "sign_out_first") }
-                else { reply.complete(code: "access_unavailable") }
+                else { reply.complete(code: "access_unavailable", detalle: Self.detalle(seguroPara: error, paso: paso)) }
             }
         }
     }
 
-    private static func reply(_ context: NSExtensionContext, code: String) {
+    private static func detalle(seguroPara error: any Error, paso: String) -> String {
+        // Nunca devuelve descripciones de errores de red, direcciones ni contenido del servidor.
+        let mensaje = "La prueba falló al \(paso)."
+        switch error as? DotError {
+        case .http(let codigo): return "\(mensaje) El servicio devolvió HTTP \(codigo)."
+        case .invalidCredentials: return "\(mensaje) La sesión no es válida para esta operación."
+        case .invalidResponse: return "\(mensaje) La respuesta del servicio no tiene el formato esperado."
+        case .unavailable: return "\(mensaje) El servicio no indicó un Dot disponible para esta cuenta."
+        case .identityMismatch: return "\(mensaje) El servicio devolvió una conversación distinta de la esperada."
+        default:
+            if let errorDeRed = error as? URLError {
+                return "\(mensaje) Error de conexión \(errorDeRed.errorCode)."
+            }
+            return mensaje
+        }
+    }
+
+    private static func reply(_ context: NSExtensionContext, code: String, detalle: String? = nil) {
         let item = NSExtensionItem()
-        item.userInfo = [SFExtensionMessageKey: ["ok": code == "ready", "code": code]]
+        var respuesta: [String: Any] = ["ok": code == "ready", "code": code]
+        respuesta["detalle"] = detalle
+        item.userInfo = [SFExtensionMessageKey: respuesta]
         context.completeRequest(returningItems: [item], completionHandler: nil)
     }
 
     private final class ReplyContext: @unchecked Sendable {
         let context: NSExtensionContext
         init(_ context: NSExtensionContext) { self.context = context }
-        func complete(code: String) { SafariWebExtensionHandler.reply(context, code: code) }
+        func complete(code: String, detalle: String? = nil) {
+            SafariWebExtensionHandler.reply(context, code: code, detalle: detalle)
+        }
     }
 }
 
