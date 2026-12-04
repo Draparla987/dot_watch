@@ -73,7 +73,7 @@ public actor DotVoiceAPI {
         operationInFlight = true
         defer { operationInFlight = false }
         let (_, response) = try await http.authenticatedRequest(Self.actionURL(call, "stop"), method: "POST")
-        guard [200, 204].contains(response.statusCode) else { throw DotError.http(response.statusCode) }
+        guard Self.stopped(response.statusCode) else { throw DotError.http(response.statusCode) }
         connection = nil
         attached = false
     }
@@ -91,8 +91,13 @@ public actor DotVoiceAPI {
         defer { operationInFlight = false }
         let url = Self.base(dotID).appendingPathComponent(callID).appendingPathComponent("stop")
         let (_, response) = try await http.authenticatedRequest(url, method: "POST")
-        guard [200, 204].contains(response.statusCode) else { throw DotError.http(response.statusCode) }
+        guard Self.stopped(response.statusCode) else { throw DotError.http(response.statusCode) }
     }
+
+    /// 404 y 410: el servidor ya no tiene la llamada. 409: ya registró un «stop»
+    /// para esta llamada (responde que la clave de idempotencia ya se usó), lo que
+    /// pasa si la primera respuesta se perdió. Las tres cuentan como colgada.
+    private static func stopped(_ status: Int) -> Bool { [200, 204, 404, 409, 410].contains(status) }
 
     private static func base(_ dotID: String) -> URL {
         EndpointPolicy.api.appendingPathComponent("tbo").appendingPathComponent(dotID).appendingPathComponent("voice/calls")

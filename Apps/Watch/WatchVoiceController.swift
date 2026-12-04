@@ -21,7 +21,8 @@ private final class WatchVoiceInbox: Sendable {
     func audio(_ packet: WatchOpusPacket) {
         state.withLock { value in
             guard !value.closed else { return }
-            if value.packets.count >= 32 { value.packets.removeFirst(); value.droppedPackets += 1 }
+            // 2 s de paquetes de 20 ms: con 32 se tiraba voz de Dot cuando la red la entregaba a ráfagas.
+            if value.packets.count >= 100 { value.packets.removeFirst(); value.droppedPackets += 1 }
             value.packets.append(packet)
         }
     }
@@ -66,6 +67,8 @@ private final class WatchVoiceInbox: Sendable {
     private var phase = "idle"
     private var stoppedAt = "idle"
     private var failure: String?
+    /// Resultado de cada intento de cerrar la llamada en el servidor ("ok" o un código).
+    private var releaseAttempts: [String] = []
     private var credentialsStored = false
     private var receivedPackets = 0
     private var sentPackets = 0
@@ -113,22 +116,19 @@ private final class WatchVoiceInbox: Sendable {
         guard !busy else { return }
         guard let pairing, pairing.appearance != nil else { message = "Actualiza Dot desde el iPhone."; return }
         let credentials: ChatGPTCredentials
+        let pendingRelease: Bool
         do {
             guard let record = try PrivateWatchKeychain.record(), record.grant.owner == .watch,
                   VoiceControl.pairingMatches(record.grant.pairing, pairing),
                   let value = record.credential else { throw PrivateWatchError.setup }
             credentials = try value.checked()
             credentialsStored = true
-            if try PrivateWatchKeychain.journal() != nil {
-                sessionID = UUID(); busy = true
-                message = "Hay una llamada pendiente de cerrar. Toca Colgar."
-                return
-            }
+            pendingRelease = try PrivateWatchKeychain.journal() != nil
         } catch { message = "Abre Dot en el iPhone y vincula el reloj."; return }
         let id = UUID()
         sessionID = id; self.pairing = pairing
         busy = true; active = false; muted = false; stopped = false; connected = false
-        failure = nil; receivedPackets = 0; sentPackets = 0; eventCount = 0; inputEvents = 0; outputEvents = 0
+        failure = nil; releaseAttempts = []; receivedPackets = 0; sentPackets = 0; eventCount = 0; inputEvents = 0; outputEvents = 0
         transportDiagnostics = [:]
         transcript = DotTranscriptCollector(); conversationID = UUID(); conversationStart = Date()
         transcriptDirty = false; transcriptSavedAt = .distantPast; eventTypes = [:]
@@ -147,6 +147,18 @@ private final class WatchVoiceInbox: Sendable {
             // cierre la app por bloquear la pantalla más de 10 segundos.
             let linkTask = Task.detached(priority: .userInitiated) { try DirectWatchLink() }
             do {
+                if pendingRelease {
+                    // Una llamada anterior quedó abierta en el servidor: se cierra antes y,
+                    // si no se puede, se olvida para que el reloj nunca quede bloqueado.
+                    self.checkpoint("previous_release", message: "Cerrando la llamada anterior…")
+                    do { try await self.releaseServer(); self.releaseAttempts.append("previous:ok") }
+                    catch {
+                        self.releaseAttempts.append("previous:" + Self.failureCode(error))
+                        try? PrivateWatchKeychain.saveJournal(nil); self.api = nil
+                    }
+                    try self.checkRunning(id)
+                    self.checkpoint("preparing", message: "Llamando a Dot…")
+                }
                 // watchOS solo deja usar UDP durante una llamada CallKit (Apple TN3135).
                 try await self.callKit.start()
                 try self.checkRunning(id)
@@ -195,7 +207,7 @@ private final class WatchVoiceInbox: Sendable {
                 self.startStreaming(id)
             } catch {
                 if !self.stopped {
-                    self.failure = (error as? WatchVoiceFailure)?.rawValue ?? (error as? LinkError)?.rawValue ?? (error as? PrivateWatchError)?.rawValue ?? Self.safeFailure(error)
+                    self.failure = Self.failureCode(error)
                     self.message = Self.safeMessage(error)
                     self.end(reason: self.failure ?? "connection_failed", preserveMessage: true)
                 }
@@ -237,16 +249,20 @@ private final class WatchVoiceInbox: Sendable {
             await self.operation?.value
             guard self.audio.close() else { self.message = "Vuelve a tocar Colgar para cerrar el audio."; self.save(); return }
             await self.callKit.finish()
-            do {
-                try await self.releaseServer()
-                if self.sessionID == id {
-                    self.lastClosedID = id; self.sessionID = nil; self.pairing = nil; self.busy = false
-                    self.phase = "idle"
-                    if !preserveMessage { self.message = "Llamada terminada." }
-                    self.save()
-                }
-            } catch {
-                if self.sessionID == id { self.message = "Audio apagado. Vuelve a conectar el reloj y toca Colgar. Si persiste, revisa la llamada en ChatGPT."; self.save() }
+            // Avisar al servidor de que se cuelga. Si la red falla un momento (por ejemplo,
+            // porque una llamada del iPhone acaba de quitarle el audio al reloj), se reintenta
+            // una vez; si aun así no se puede, el reloj queda libre y la próxima llamada
+            // cierra primero la anterior (start → pendingRelease).
+            for attempt in 0..<2 {
+                if attempt > 0 { try? await Task.sleep(for: .seconds(3)) }
+                do { try await self.releaseServer(); self.releaseAttempts.append("ok"); break }
+                catch { self.releaseAttempts.append(Self.failureCode(error)) }
+            }
+            if self.sessionID == id {
+                self.lastClosedID = id; self.sessionID = nil; self.pairing = nil; self.busy = false
+                self.phase = "idle"
+                if !preserveMessage { self.message = "Llamada terminada." }
+                self.save()
             }
         }
     }
@@ -301,7 +317,8 @@ private final class WatchVoiceInbox: Sendable {
                     for packet in try self.audio.outgoing() { try link.sendOpus(packet); self.sentPackets += 1 }
                     tick += 1
                     if tick % 5 == 0 { self.level = self.audio.level }
-                    if tick % 50 == 0 { self.save() }
+                    // Escribir el informe cada segundo retrasaba un ciclo de audio por segundo.
+                    if tick % 250 == 0 { self.save() }
                     try await Task.sleep(until: next, clock: .continuous)
                 } catch {
                     if !Task.isCancelled {
@@ -396,7 +413,7 @@ private final class WatchVoiceInbox: Sendable {
             "audio_released": audio.fullyClosed, "credentials_stored": credentialsStored,
             "session_owner": "watch", "phone_heartbeat_required": false, "audio_file_written": false,
             "transport": link?.diagnostics ?? transportDiagnostics,
-            "http": DotHTTPDiagnostics.shared.snapshot,
+            "http": DotHTTPDiagnostics.shared.snapshot, "release_attempts": releaseAttempts,
             "callkit": callKit.diagnostics]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: .sortedKeys) {
             try? CompanionStorage.write(data, to: URL.documentsDirectory.appendingPathComponent("voice-diagnostics.json"))
@@ -412,6 +429,9 @@ private final class WatchVoiceInbox: Sendable {
         case .busy: return "Cuelga la llamada de Dot en el iPhone."
         default: return "No se pudo conectar la llamada. Comprueba el wifi o los datos del reloj."
         }
+    }
+    private static func failureCode(_ error: Error) -> String {
+        (error as? WatchVoiceFailure)?.rawValue ?? (error as? LinkError)?.rawValue ?? (error as? PrivateWatchError)?.rawValue ?? safeFailure(error)
     }
     private static func safeFailure(_ error: Error) -> String {
         if case .http(let status) = error as? DotError { return "http_\(status)" }

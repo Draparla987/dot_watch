@@ -2,7 +2,8 @@ import Foundation
 import AVFAudio
 import Synchronization
 
-/// At most 120 ms of microphone audio. Overflow drops old speech; mute and
+/// At most 500 ms of microphone audio (the tap delivers ~100 ms bursts and the
+/// reader can be late). Overflow drops old speech; mute and
 /// close discard everything and reject callbacks admitted before teardown.
 public final class StreamingCaptureBuffer: Sendable {
     private struct State: Sendable { var samples: [Float] = []; var closed = false; var muted = true; var invalid = false; var dropped = 0 }
@@ -11,7 +12,7 @@ public final class StreamingCaptureBuffer: Sendable {
     private let limit: Int
     public init(sampleRate: Double) throws {
         guard sampleRate.isFinite, (8_000...96_000).contains(sampleRate) else { throw WatchAudioError.invalidFrame }
-        self.sampleRate = sampleRate; limit = Int(sampleRate * 0.12)
+        self.sampleRate = sampleRate; limit = Int(sampleRate * 0.5)
     }
     public var invalidInput: Bool { state.withLock { $0.invalid } }
     public var droppedFrames: Int { state.withLock { $0.dropped } }
@@ -71,6 +72,8 @@ public struct OpusJitterBuffer {
     public private(set) var latePackets = 0
     public private(set) var duplicatePackets = 0
     public private(set) var overflowDrops = 0
+    /// Hasta 1 s de paquetes de 20 ms: una red móvil los entrega a ráfagas.
+    public static let capacity = 50
     public init() {}
     public mutating func insert(sequence: UInt16, payload: Data, at now: ContinuousClock.Instant = .now) {
         guard !payload.isEmpty, payload.count <= NativeOpusCodec.maximumPacketBytes else { return }
@@ -85,7 +88,7 @@ public struct OpusJitterBuffer {
                 self.next = sequence
             } else if distance > 64 { overflowDrops += packets.count; reset(); self.next = sequence }
         } else { next = sequence }
-        if packets.count >= 32, let next,
+        if packets.count >= Self.capacity, let next,
            let oldest = packets.keys.min(by: { $0 &- next < $1 &- next }) {
             packets.removeValue(forKey: oldest)
             self.next = oldest &+ 1; overflowDrops += 1
@@ -117,17 +120,22 @@ public struct OpusJitterBuffer {
 
 /// A delayed audio cycle drains several real captured frames, without replacing
 /// missing speech with generated audio or retaining an unbounded backlog.
+/// El micrófono entrega ráfagas de ~100 ms: con el tope anterior (120 ms y
+/// 3 tramas por ciclo) se perdía un 10 % de la voz en todas las llamadas.
 public struct StreamingPCMFramer {
     private var samples: [Float] = []
     public private(set) var droppedFrames = 0
+    /// 600 ms a 48 kHz.
+    public static let capacity = 28_800
+    public static let framesPerCycle = 8
     public init() {}
     public mutating func append(_ input: [Float]) {
         samples.append(contentsOf: input)
-        let excess = max(0, samples.count - 5_760)
+        let excess = max(0, samples.count - Self.capacity)
         if excess > 0 { samples.removeFirst(excess); droppedFrames += excess }
     }
-    public mutating func takeFrames(limit: Int = 3) -> [[Float]] {
-        let count = min(max(0, min(limit, 3)), samples.count / NativeOpusCodec.frameCount)
+    public mutating func takeFrames(limit: Int = StreamingPCMFramer.framesPerCycle) -> [[Float]] {
+        let count = min(max(0, min(limit, Self.framesPerCycle)), samples.count / NativeOpusCodec.frameCount)
         let result = (0..<count).map { n in
             Array(samples[(n * NativeOpusCodec.frameCount)..<((n + 1) * NativeOpusCodec.frameCount)])
         }

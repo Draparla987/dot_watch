@@ -56,6 +56,16 @@ struct VoiceAPITests {
         #expect(await api.ownedConnection == nil)
     }
 
+    @Test func callAlreadyGoneOnServerCountsAsStopped() async throws {
+        MockProtocol.prepare([created, (409, [:], Data()), (404, [:], Data()), (410, [:], Data())])
+        let api = try client()
+        let call = try await api.create(dot: dot(), offerSDP: "v=0\r\n")
+        try await api.stop(call)
+        #expect(await api.ownedConnection == nil)
+        try await api.stopRecovered(dotID: "fixture-dot", callID: "rtc_fixture")
+        try await api.stopRecovered(dotID: "fixture-dot", callID: "rtc_fixture")
+    }
+
     @Test func failedAttachStillCanBeStopped() async throws {
         MockProtocol.prepare([created, (401, [:], Data()), (200, [:], Data())])
         let api = try client()

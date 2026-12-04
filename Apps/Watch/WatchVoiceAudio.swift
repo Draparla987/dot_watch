@@ -13,6 +13,7 @@ import WatchAudioKit
     private var resampler: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
     private var inputFrames = StreamingPCMFramer()
+    private var leveler = PlaybackLeveler()
     private var heldBuffers: [UUID: AVAudioPCMBuffer] = [:]
     private let playbackFrames = PlaybackFrameCounter()
     private var tapInstalled = false
@@ -130,7 +131,7 @@ import WatchAudioKit
         codec?.resetEncoder()
     }
 
-    /// Drain up to 60 ms of fresh speech after a delayed tick. The microphone
+    /// Drain up to 160 ms of fresh speech per tick (the tap delivers ~100 ms at once). The microphone
     /// clock determines available frames; a UI scheduling delay cannot slow it.
     func outgoing() throws -> [Data] {
         guard started, let codec else { return [] }
@@ -169,7 +170,7 @@ import WatchAudioKit
     func interruptPlayback() {
         player?.stop()
         for buffer in heldBuffers.values { buffer.floatChannelData?[0].update(repeating: 0, count: Int(buffer.frameLength)) }
-        heldBuffers.removeAll(); playbackFrames.clear(); level = 0
+        heldBuffers.removeAll(); playbackFrames.clear(); level = 0; leveler.reset()
         if started { player?.play() }
     }
 
@@ -184,10 +185,10 @@ import WatchAudioKit
         guard let output = AVAudioPCMBuffer(pcmFormat: codec.pcmFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = output.floatChannelData?[0] else { throw WatchVoiceFailure.audio }
         output.frameLength = AVAudioFrameCount(samples.count)
-        // El altavoz del reloj se queda corto: sube la voz de Dot unos 6 dB con
-        // un limitador suave (tanh), que deja pasar igual la voz baja y frena los picos.
+        // El altavoz del reloj se queda corto: quita graves inútiles y comprime la voz
+        // de Dot (hasta ×6 en lo bajo, sin recortar los picos). Ver PlaybackLeveler.
         samples.withUnsafeBufferPointer { source in
-            for index in source.indices { channel[index] = Self.boosted(source[index]) }
+            for index in source.indices { channel[index] = leveler.process(source[index]) }
         }
         let id = UUID(), frames = samples.count
         if playbackFrames.frames == 0, playedFrames > 0 { emptyPlaybackRefills += 1 }
@@ -206,11 +207,6 @@ import WatchAudioKit
         }
     }
 
-    private static let playbackGain: Float = 2
-    private static let playbackNormalizer: Float = 1 / tanh(playbackGain)
-    /// Ganancia ×2 para la voz baja (≈ +6 dB); una señal a escala completa sigue en 1.
-    static func boosted(_ sample: Float) -> Float { tanh(playbackGain * sample) * playbackNormalizer }
-
     @discardableResult func close() -> Bool {
         finalDroppedCaptureFrames = capture?.droppedFrames ?? finalDroppedCaptureFrames
         capture?.close(); capture = nil
@@ -218,7 +214,7 @@ import WatchAudioKit
         player?.stop(); player?.reset(); player = nil
         engine?.stop(); engine?.reset(); engine = nil
         for buffer in heldBuffers.values { buffer.floatChannelData?[0].update(repeating: 0, count: Int(buffer.frameLength)) }
-        heldBuffers.removeAll(); playbackFrames.clear(); level = 0; started = false
+        heldBuffers.removeAll(); playbackFrames.clear(); level = 0; started = false; leveler.reset()
         clearInput(); codec?.reset(); codec = nil; resampler = nil
         if sessionActive && systemSession {
             // CallKit desactiva la sesión al terminar la llamada del sistema.

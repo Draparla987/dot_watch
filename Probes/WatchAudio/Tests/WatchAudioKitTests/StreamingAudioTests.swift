@@ -11,8 +11,8 @@ import Testing
     capture.append(buffer)
     #expect(capture.drain().isEmpty)
     capture.setMuted(false)
-    capture.append(buffer)
-    #expect(capture.drain().count == 5760)
+    capture.append(buffer); capture.append(buffer); capture.append(buffer); capture.append(buffer)
+    #expect(capture.drain().count == 24_000)
     capture.append(buffer); capture.setMuted(true)
     #expect(capture.drain().isEmpty)
     capture.setMuted(false); capture.close(); capture.append(buffer)
@@ -35,7 +35,7 @@ import Testing
 @Test func jitterLossResetsWithoutUnboundedBacklog() {
     var jitter = OpusJitterBuffer()
     for n in 0..<100 { jitter.insert(sequence: UInt16(n), payload: Data([1])) }
-    #expect(jitter.count <= 32)
+    #expect(jitter.count <= OpusJitterBuffer.capacity)
     jitter.reset()
     for n in 0..<3 { jitter.insert(sequence: UInt16(n), payload: Data([1])) }
     let time = ContinuousClock.now.advanced(by: .milliseconds(120))
@@ -49,16 +49,16 @@ import Testing
     let capture = try StreamingCaptureBuffer(sampleRate: 48_000)
     capture.setMuted(false)
     let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
-    let old = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 5000)!
-    old.frameLength = 5000; old.floatChannelData![0].update(repeating: 0.1, count: 5000)
+    let old = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8000)!
+    old.frameLength = 8000; old.floatChannelData![0].update(repeating: 0.1, count: 8000)
     let fresh = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
     fresh.frameLength = 1024; fresh.floatChannelData![0].update(repeating: 0.2, count: 1024)
-    capture.append(old); capture.append(fresh)
+    capture.append(old); capture.append(old); capture.append(old); capture.append(fresh)
     let samples = capture.drain()
-    #expect(samples.count == 5760)
-    #expect(samples.prefix(4736).allSatisfy { $0 == 0.1 })
+    #expect(samples.count == 24_000)
+    #expect(samples.prefix(22_976).allSatisfy { $0 == 0.1 })
     #expect(samples.suffix(1024).allSatisfy { $0 == 0.2 })
-    #expect(capture.droppedFrames == 264)
+    #expect(capture.droppedFrames == 1024)
 }
 
 @Test func delayedMicrophoneTickDrainsThreeFramesInOrder() {
@@ -77,9 +77,9 @@ import Testing
 
 @Test func microphoneFramerIsBoundedAndMuteDiscardsRemainder() {
     var framer = StreamingPCMFramer()
-    framer.append(Array(repeating: 0.1, count: 7000))
-    #expect(framer.droppedFrames == 1240)
-    #expect(framer.takeFrames(limit: 100).count == 3)
+    framer.append(Array(repeating: 0.1, count: 30_000))
+    #expect(framer.droppedFrames == 1200)
+    #expect(framer.takeFrames(limit: 100).count == 8)
     framer.clear()
     #expect(framer.takeFrames().isEmpty)
 }
@@ -161,4 +161,41 @@ import Testing
     jitter.insert(sequence: 2, payload: Data([2]), at: reply)
     #expect(jitter.pop(at: reply) == nil)
     #expect(jitter.pop(at: reply.advanced(by: .milliseconds(120))) == Data([2]))
+}
+
+/// El micrófono del reloj entrega unos 100 ms de golpe; a veces dos entregas seguidas.
+/// Con el tope anterior (120 ms y 3 tramas por ciclo) esto perdía un 10 % de la voz.
+@Test func microphoneBurstsAreSentWithoutLoss() {
+    var framer = StreamingPCMFramer()
+    var sent = 0
+    for cycle in 0..<500 {            // 10 s en ciclos de 20 ms
+        if cycle % 10 == 0 { framer.append(Array(repeating: 0.1, count: 4800)) }
+        if cycle % 10 == 1 { framer.append(Array(repeating: 0.1, count: 4800)) }
+        sent += framer.takeFrames().count
+    }
+    #expect(framer.droppedFrames == 0)
+    #expect(sent == 500)              // 10 s a 50 tramas por segundo: todo lo captado
+}
+
+@Test func levelerRaisesQuietSpeechAndNeverClips() {
+    func peak(_ amplitude: Float, frequency: Double = 1000) -> Float {
+        var leveler = PlaybackLeveler()
+        var result: Float = 0
+        for n in 0..<48_000 {
+            let value = leveler.process(amplitude * Float(sin(2 * Double.pi * frequency * Double(n) / 48_000)))
+            #expect(value.isFinite && abs(value) <= 1)
+            if n > 24_000 { result = max(result, abs(value)) }
+        }
+        return result
+    }
+    #expect(abs(peak(0.05) - 0.30) < 0.02)      // voz baja: ×6
+    #expect(abs(peak(0.5) - 0.90) < 0.05)       // voz alta: al tope, sin recortar
+    #expect(peak(1.0) <= 1)
+    #expect(peak(0.5, frequency: 60) < 0.25)    // graves que el altavoz no da: fuera
+    // Un golpe repentino a escala completa tras silencio tampoco pasa de 1.
+    var leveler = PlaybackLeveler()
+    for _ in 0..<4800 { _ = leveler.process(0) }
+    for n in 0..<4800 { #expect(abs(leveler.process(n % 2 == 0 ? 1 : -1)) <= 1) }
+    leveler.reset()
+    #expect(leveler.process(0) == 0)
 }
