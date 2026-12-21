@@ -45,7 +45,11 @@ private final class WatchVoiceInbox: Sendable {
 }
 
 @MainActor final class WatchVoiceController: ObservableObject {
-    @Published private(set) var message = "Listo para llamar."
+    @Published private var messageKey = "Listo para llamar."
+    private(set) var message: String {
+        get { NSLocalizedString(messageKey, comment: "Watch call status") }
+        set { messageKey = newValue }
+    }
     @Published private(set) var busy = false
     @Published private(set) var active = false
     @Published private(set) var muted = false

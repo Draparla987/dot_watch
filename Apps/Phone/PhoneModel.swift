@@ -165,7 +165,7 @@ extension PhoneModel: CarPlaySessionOwner {
             if (error as? DotError) == .http(401) {
                 message = browserSetupAvailable ? "Your private sign-in needs renewal. Sign in again using Safari setup." : "Your private sign-in needs renewal. Renew it on your Mac, then connect this phone again."
             } else {
-                message = (error as? DotError)?.description ?? "Setup could not finish. Please reconnect."
+                message = (error as? DotError)?.displayMessage ?? "Setup could not finish. Please reconnect."
             }
         }
     }

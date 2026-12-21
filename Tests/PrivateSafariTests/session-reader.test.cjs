@@ -6,13 +6,13 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../../Apps/PrivateSafari/Resources/popup.js"), "utf8");
 
 function fixture(overrides = {}) {
-  const nodes = Object.fromEntries(["connect", "status", "return"].map(id => [id, {textContent: "", hidden: true, addEventListener: (event, fn) => { nodes[id][event] = fn; }}]));
+  const nodes = Object.fromEntries(["connect", "status", "return", "heading", "instructions", "disclosure"].map(id => [id, {textContent: "", hidden: true, addEventListener: (event, fn) => { nodes[id][event] = fn; }}]));
   const calls = {fetch: [], native: [], inject: []};
   const token = ["fixture", Buffer.from(JSON.stringify({exp: Date.now() / 1000 + 600, "https://api.openai.com/auth": {chatgpt_account_id: "test-account"}})).toString("base64url"), "fixture"].join(".");
   const context = vm.createContext({
     location: {origin: "https://chatgpt.com"}, URL, Date, AbortSignal,
     atob: text => Buffer.from(text, "base64").toString("binary"),
-    document: {getElementById: id => nodes[id]},
+    document: {documentElement: {lang: "en"}, getElementById: id => nodes[id]},
     fetch: async (url, options) => {
       calls.fetch.push({url, options});
       return {ok: true, url: "https://chatgpt.com/api/auth/session", json: async () => ({accessToken: token, refresh_token: "must-not-transfer", user: {email: "fixture@example.invalid"}})};
@@ -91,4 +91,28 @@ test("unknown native failure payloads never appear in the UI", async () => {
   await f.nodes.connect.click();
   assert.equal(f.nodes.status.textContent, "Private setup could not finish. Please try again.");
   assert.equal(f.nodes.connect.disabled, false);
+});
+
+test("Simplified Chinese keeps the disclosure and the explicit Connect boundary", async () => {
+  for (const language of ["zh-Hans", "zh-Hans-CN", "zh-CN", "zh_SG"]) {
+    const f = fixture({navigator: {language}});
+    assert.equal(f.context.document.documentElement.lang, "zh-Hans");
+    assert.match(f.nodes.disclosure.textContent, /访问令牌和账号 ID/);
+    assert.match(f.nodes.disclosure.textContent, /不会读取密码/);
+    assert.equal(f.nodes.connect.textContent, "将此账号连接到 Dot");
+    assert.equal(f.calls.fetch.length, 0);
+    assert.equal(f.calls.native.length, 0);
+    await f.nodes.connect.click();
+    assert.equal(f.calls.native.length, 1);
+    assert.match(f.nodes.status.textContent, /钥匙串/);
+    assert.equal(f.nodes.return.textContent, "返回 Dot");
+  }
+});
+
+test("Safari UI language takes priority and other locales retain the original fallback", async () => {
+  for (const language of ["zh-Hant", "zh-Hant-CN", "zh-TW", "es", "en"]) {
+    const f = fixture({navigator: {language: "zh-CN"}, browser: {i18n: {getUILanguage: () => language}}});
+    assert.equal(f.context.document.documentElement.lang, "en");
+    assert.equal(f.calls.fetch.length, 0);
+  }
 });

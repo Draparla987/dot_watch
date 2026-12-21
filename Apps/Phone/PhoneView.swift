@@ -22,9 +22,9 @@ struct PhoneView: View {
                 }
             }
             .frame(maxWidth: 320, maxHeight: 320)
-            Text(model.status).font(.title3).accessibilityAddTraits(.updatesFrequently)
+            Text(LocalizedStringKey(model.status)).font(.title3).accessibilityAddTraits(.updatesFrequently)
             if let message = model.message {
-                Text(message).font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(message)).font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if model.state == .idle {
@@ -35,7 +35,7 @@ struct PhoneView: View {
                     if model.browserSetupAvailable {
                         Button("Sign in using Safari") { browserSetupPresented = true }
                     }
-                    Button(model.busy ? "Connecting…" : "Refresh connection and appearance") { Task { await model.load() } }
+                    Button(LocalizedStringKey(model.busy ? "Connecting…" : "Refresh connection and appearance")) { Task { await model.load() } }
                         .disabled(model.busy)
                 } else if model.identity == nil {
                     Button("Continue with ChatGPT") { Task { await model.signIn() } }
@@ -54,7 +54,7 @@ struct PhoneView: View {
                 }
                 HStack(spacing: 28) {
                     if case .active(_, let muted) = model.state {
-                        Button(muted ? "Unmute" : "Mute", systemImage: muted ? "mic.slash" : "mic") { model.toggleMute() }
+                        Button(LocalizedStringKey(muted ? "Unmute" : "Mute"), systemImage: muted ? "mic.slash" : "mic") { model.toggleMute() }
                             .buttonStyle(.bordered)
                     }
                     Button("End", systemImage: "stop.fill", role: .destructive) { model.end() }
@@ -64,7 +64,7 @@ struct PhoneView: View {
             if model.personalBuild {
                 ShareLink(item: model.diagnosticsURL) { Label("Share diagnostics", systemImage: "square.and.arrow.up") }
                     .font(.footnote)
-                Text(model.watchStatus).font(.footnote).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(model.watchStatus)).font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Text("Personal diagnostic · \(model.buildLabel)").font(.caption2).foregroundStyle(.tertiary)
             }

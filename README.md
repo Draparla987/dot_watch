@@ -9,7 +9,7 @@ Esta versión parte del proyecto [stonethunk/dot_watch](https://github.com/stone
 - **Voz de Dot más alta**, con un limitador suave para que no sature.
 - **Complicación para la esfera** con la bola de Dot, dibujada sin imágenes. Al tocarla abre Dot y empieza la llamada.
 - **Historial de conversaciones** en el reloj: cada llamada se guarda con lo que dijiste tú y lo que respondió Dot, y se lee como un chat en «Conversaciones». Solo se guarda en el reloj; se borra deslizando.
-- **Interfaz del reloj en español** y diagnóstico sin datos personales para encontrar fallos.
+- **Interfaz del reloj en español y chino simplificado** según el idioma del sistema, y diagnóstico sin datos personales para encontrar fallos.
 
 > **Aviso.** Es un prototipo experimental y no es una app oficial de OpenAI ni de Apple. Usa conexiones de ChatGPT no documentadas, que pueden dejar de funcionar en cualquier momento. Cada persona debe usar su propia cuenta y su propio Dot. Nunca compartas tu sesión ni la pegues en ningún sitio.
 

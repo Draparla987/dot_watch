@@ -1,0 +1,10 @@
+"%@ El servicio devolvió HTTP %@." = "%@ 服务返回 HTTP %@。";
+"%@ El servicio devolvió una conversación distinta de la esperada." = "%@ 服务返回的对话与预期不符。";
+"%@ El servicio no indicó un Dot disponible para esta cuenta." = "%@ 该账号没有可用的 Dot。";
+"%@ Error de conexión %@." = "%@ 网络连接错误（%@）。";
+"%@ La respuesta del servicio no tiene el formato esperado." = "%@ 服务返回了无法识别的内容。";
+"%@ La sesión no es válida para esta operación." = "%@ 当前登录会话无法完成此操作。";
+"La prueba falló al %@." = "未能%@。";
+"buscar tu Dot" = "查找你的 Dot";
+"guardar la vinculación local" = "在本机保存连接信息";
+"verificar la conversación de tu Dot" = "验证你的 Dot 对话";
