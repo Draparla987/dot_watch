@@ -55,6 +55,8 @@ Esta versión parte del proyecto [stonethunk/dot_watch](https://github.com/stone
 
 7. **Llama.** Toca **Llamar a Dot** en el reloj, o añade la complicación de Dot a tu esfera y toca la bola. La llamada aparece como una llamada del sistema; cuelga desde ahí o con **Colgar**. Tarda unos segundos en conectar.
 
+En la versión privada, abrir la app ya vinculada puede reservar una conexión en el servidor antes de llamar. Esto consume datos, pero la preparación no activa el micrófono. [Cómo se prepara y se cierra la llamada](docs/WATCH-CALL-LIFECYCLE.md).
+
 ## Cuando algo falla
 
 - **La sesión caduca.** No se renueva sola: repite el paso 5 y vuelve a tocar **Vincular reloj**.
@@ -73,6 +75,8 @@ La sesión de ChatGPT se guarda solo en el llavero del iPhone y del reloj, nunca
 # Dot Watch (original README)
 
 Native iPhone, Apple Watch and CarPlay interfaces to your existing ChatGPT Dot: the same account, conversation and character. Built with Swift, SwiftUI and native audio, with iPhone-assisted Watch setup and Watch-owned voice sessions.
+
+The private Watch app can reserve a voice connection as soon as the paired app opens. This uses network and server resources before a call. Preparation leaves the microphone off. See [Watch call setup and release](docs/WATCH-CALL-LIFECYCLE.md).
 
 **Experimental personal prototype — status as of October 4, 2026.** Short physical Watch conversations worked in build **0.1.0 (3)**, with substantially clearer playback, but locked-phone control could disconnect. Build **0.1.0 (4)** moved authentication and session ownership onto the Watch; two physical trials then lost transport at about 38 seconds, including one with the screen awake. Build **0.1.0 (5)** corrects reciprocal ICE addressing, adds authenticated consent refresh and plays a local ringback tone during setup. It passes automated tests, but sustained physical voice remains unverified. CarPlay has a dedicated interface and passing framework tests; it cannot yet be installed for vehicle use without Apple's entitlement approval. Official ChatGPT login for existing-Dot access is not integrated.
 

@@ -1,5 +1,7 @@
 # Watch-owned Dot voice: private builds 4–5
 
+For the current private Watch flow, see [Call setup and release](WATCH-CALL-LIFECYCLE.md). The notes below describe the earlier builds.
+
 The phone is used for Safari sign-in, account verification, initial credential
 sync and character updates. The Watch now owns Dot discovery, conversation
 verification, authenticated voice creation/attach/stop, and direct SRTP/Opus
