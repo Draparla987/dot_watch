@@ -10,7 +10,7 @@ struct WatchView: View {
     @ObservedObject private var voice: WatchVoiceController
     /// Momento en que se tocó la bola de la esfera: la llamada empieza en cuanto
     /// la app esté activa y vinculada, o se olvida pasados 20 s.
-    @State private var llamadaPedida: Date?
+    @State private var llamadaPedida: ContinuousClock.Instant?
     @State private var arrancandoDesdeBola = false
     #endif
 
@@ -38,20 +38,36 @@ struct WatchView: View {
                 #if PERSONAL_DIAGNOSTICS
                 if llamadaPedida != nil && !voice.busy {
                     Text("Llamando a Dot…").font(.caption)
-                } else if voice.busy {
+                } else if voice.releasingUnusedTicket {
+                    ProgressView()
+                } else if voice.cleaningUp && voice.localIOSilenced {
+                    Label("Micrófono y reproducción detenidos", systemImage: "mic.slash.fill").font(.headline)
+                    Text(voice.message).font(.caption).foregroundStyle(.secondary)
+                } else if voice.busy && !voice.preconnecting && !voice.locallyEnded && !voice.needsReleaseRetry {
                     Text(voice.message).font(.caption)
                     if voice.active {
                         Button(voice.muted ? "Activar micrófono" : "Silenciar", systemImage: voice.muted ? "mic.slash" : "mic") { voice.toggleMute() }
                     }
-                    Button("Colgar", systemImage: "phone.down.fill", role: .destructive) { voice.end() }
-                } else if ReadmeDemo.enabled || (model.watchSignInReady && model.character != nil) {
-                    Button("Llamar a Dot", systemImage: "phone.fill") {
-                        if !ReadmeDemo.enabled { voice.start(pairing: model.voicePairing) }
+                    Button(LocalizedStringKey(voice.cleaningUp ? "Colgando…" : "Colgar"), systemImage: "phone.down.fill", role: .destructive) { voice.end() }
+                        .disabled(voice.cleaningUp)
+                } else if voice.needsReleaseRetry {
+                    Button(LocalizedStringKey(voice.unusedPreparation ? "Reintentar" : "Reintentar cierre"), systemImage: "arrow.clockwise", role: .destructive) {
+                        voice.end(reason: "retry")
                     }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(audioTest.busy || model.syncingSignIn || dimmed || scenePhase != .active)
-                    Text(ReadmeDemo.enabled ? "Demostración sin cuenta" : voice.message)
-                        .font(.caption).foregroundStyle(.secondary)
+                    .disabled(model.syncingSignIn || dimmed || scenePhase != .active)
+                    Text(voice.message).font(.caption).foregroundStyle(.secondary)
+                } else if voice.busy || ReadmeDemo.enabled || (model.watchSignInReady && model.character != nil) {
+                    Button("Llamar a Dot", systemImage: "phone.fill") {
+                        guard mayDial else { return }
+                        if voice.preconnecting { voice.dialPrepared() }
+                        else { voice.start(pairing: model.voicePairing, edge: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!mayDial || (voice.busy && (!voice.preconnecting || voice.dialWindow == nil)))
+                    if !voice.preconnecting && !voice.unusedPreparation {
+                        Text(ReadmeDemo.enabled ? String(localized: "Demostración sin cuenta") : voice.message)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 } else if model.watchSignInReady {
                     Button("Actualizar Dot", systemImage: "arrow.clockwise") { model.refresh() }
                         .buttonStyle(.borderedProminent)
@@ -81,7 +97,7 @@ struct WatchView: View {
             // enlace de las bolas de versiones anteriores (17–20) que sigan en alguna esfera;
             // solo la complicación usa este esquema.
             if url.host == "call" || url.host == "open" {
-                apuntarEnlace("recibido:" + (url.host ?? "")); llamadaPedida = .now; llamarSiListo()
+                apuntarEnlace("recibido:" + (url.host ?? "")); llamadaPedida = .now; updateCallReadiness()
                 // Si no llega a estar lista, a los 20 s se olvida y vuelve el botón.
                 Task { try? await Task.sleep(for: .seconds(21)); llamarSiListo() }
                 return
@@ -90,13 +106,25 @@ struct WatchView: View {
             if url.host == "open" || url.host == "call" { model.refresh() }
         }
         #if PERSONAL_DIAGNOSTICS
-        .onAppear { audioTest.sceneChanged(active: scenePhase == .active, dimmed: dimmed); llamarSiListo() }
-        .onChange(of: scenePhase) { _, phase in audioTest.sceneChanged(active: phase == .active, dimmed: dimmed); llamarSiListo() }
-        .onChange(of: dimmed) { _, reduced in audioTest.sceneChanged(active: scenePhase == .active, dimmed: reduced); llamarSiListo() }
-        .onChange(of: model.watchSignInReady) { _, _ in llamarSiListo() }
-        .onChange(of: model.character) { _, _ in llamarSiListo() }
-        .onChange(of: model.syncingSignIn) { _, _ in llamarSiListo() }
-        .onDisappear { audioTest.stop(reason: .viewClosed) }
+        .onAppear { updateCallReadiness() }
+        .onChange(of: scenePhase) { _, _ in updateCallReadiness() }
+        .onChange(of: dimmed) { _, _ in updateCallReadiness() }
+        .onChange(of: model.watchSignInReady) { _, _ in updateCallReadiness() }
+        .onChange(of: model.character) { _, _ in updateCallReadiness() }
+        .onChange(of: model.syncingSignIn) { _, _ in updateCallReadiness() }
+        .onChange(of: voice.busy) { _, busy in
+            if !busy { updateCallReadiness() }
+        }
+        .onChange(of: voice.cleaningUp) { _, cleaning in
+            if !cleaning && voice.needsReleaseRetry { llamadaPedida = nil }
+        }
+        .onChange(of: audioTest.busy) { _, _ in updateCallReadiness() }
+        .onDisappear {
+            voice.updateScene(.background, dimmed: true, eligiblePairing: eligible ? model.voicePairing : nil,
+                              edge: true, automatic: true)
+            voice.cancelPreflight()
+            audioTest.stop(reason: .viewClosed)
+        }
         #if targetEnvironment(simulator)
         .task {
             if CommandLine.arguments.contains("--simulate-audio-check") { await audioTest.runSimulatorCheck() }
@@ -106,12 +134,40 @@ struct WatchView: View {
     }
 
     #if PERSONAL_DIAGNOSTICS
+    // Display luminance only gates interaction. A sleeping display does not
+    // change the paired account or revoke an existing reservation.
+    private var eligible: Bool {
+        !ReadmeDemo.enabled && !audioTest.busy && !model.syncingSignIn &&
+            model.watchSignInReady && model.character != nil
+    }
+
+    private var mayDial: Bool { scenePhase == .active && !dimmed && eligible }
+
+    private func updateCallReadiness() {
+        audioTest.sceneChanged(active: scenePhase == .active, dimmed: dimmed)
+        voice.updateScene(scenePhase, dimmed: dimmed, eligiblePairing: eligible ? model.voicePairing : nil,
+                          edge: true, automatic: true,
+                          shortcutPending: llamadaPedida != nil)
+        llamarSiListo()
+    }
+
     /// Empieza la llamada pedida desde la esfera con las mismas condiciones que
     /// el botón «Llamar a Dot»; si la app aún no está lista, espera a que lo esté.
     private func llamarSiListo() {
         guard let pedida = llamadaPedida else { return }
+        if voice.preconnecting, mayDial, pedida.duration(to: .now) < .seconds(20) {
+            llamadaPedida = nil
+            voice.dialPrepared(complicationAt: pedida)
+            return
+        }
+        // Keep a fresh complication tap while an unused reservation is being
+        // released. The busy change invokes this method after successful STOP.
+        if voice.releasingUnusedTicket || (voice.preconnecting && !mayDial) {
+            if pedida.duration(to: .now) >= .seconds(20) { llamadaPedida = nil }
+            return
+        }
         if voice.busy { llamadaPedida = nil; apuntarEnlace("ya_en_llamada"); return }
-        guard Date.now.timeIntervalSince(pedida) < 20 else { llamadaPedida = nil; apuntarEnlace("caducado"); return }
+        guard pedida.duration(to: .now) < .seconds(20) else { llamadaPedida = nil; apuntarEnlace("caducado"); return }
         let espera = [scenePhase != .active ? "no_activa" : nil, dimmed ? "atenuada" : nil, audioTest.busy ? "prueba_audio" : nil,
                       model.syncingSignIn ? "vinculando" : nil, model.watchSignInReady ? nil : "sin_vincular",
                       model.character == nil ? "sin_dot" : nil, ReadmeDemo.enabled ? "demo" : nil].compactMap { $0 }
@@ -119,13 +175,14 @@ struct WatchView: View {
         guard !arrancandoDesdeBola else { return }
         arrancandoDesdeBola = true
         apuntarEnlace("llamando")
-        // Medio segundo para que la app termine de abrirse antes de pedir la llamada al sistema.
+        // Foreground and authorization are already checked. Yield one UI turn.
+        // CallKit retains its bounded retry for a transient invalid action.
         Task {
-            try? await Task.sleep(for: .milliseconds(500))
+            await Task.yield()
             arrancandoDesdeBola = false
             llamadaPedida = nil
-            guard !voice.busy, scenePhase == .active else { apuntarEnlace("cancelado_tras_espera"); return }
-            voice.start(pairing: model.voicePairing)
+            guard !voice.busy, mayDial else { apuntarEnlace("cancelado_tras_espera"); return }
+            voice.start(pairing: model.voicePairing, complicationAt: pedida, edge: true)
         }
     }
 
@@ -141,13 +198,17 @@ struct WatchView: View {
     }
 
     private func botonVincular(_ titulo: LocalizedStringKey) -> some View {
-        Button(titulo, systemImage: "lock.shield") { Task { await model.syncSignIn() } }
+        Button(titulo, systemImage: "lock.shield") {
+            Task {
+                if await voice.releaseIdleForUserAction() { await model.syncSignIn() }
+            }
+        }
             .disabled(model.syncingSignIn || audioTest.busy)
     }
 
     private var detalles: some View {
         VStack(spacing: 8) {
-            if !voice.busy {
+            if !voice.busy || voice.preconnecting || voice.locallyEnded {
                 NavigationLink { ConversacionesView() } label: {
                     Label("Conversaciones", systemImage: "text.bubble")
                 }
@@ -155,20 +216,25 @@ struct WatchView: View {
             if voice.busy && voice.canSyncSignIn {
                 botonVincular("Vincular reloj")
                 Text(model.signInMessage).font(.caption2).foregroundStyle(.secondary)
-            } else if !voice.busy && model.watchSignInReady && model.character != nil {
+            } else if (!voice.busy || voice.preconnecting) && model.watchSignInReady && model.character != nil {
                 Button("Actualizar Dot", systemImage: "arrow.clockwise") { model.refresh() }
                 Text(model.message).font(.caption2).foregroundStyle(.secondary)
             }
-            if !voice.busy && model.watchSignInReady && voice.canSyncSignIn {
+            if model.watchSignInReady && (voice.preconnecting || (!voice.busy && voice.canSyncSignIn)) {
                 botonVincular("Volver a vincular")
                 Text(model.signInMessage).font(.caption2).foregroundStyle(.secondary)
             }
             if audioTest.busy {
                 Text(audioTest.message).font(.caption2)
                 Button("Parar prueba", systemImage: "stop.fill", role: .destructive) { audioTest.stop() }
-            } else if !voice.busy {
+            } else if !voice.busy || voice.preconnecting {
                 Text(audioTest.message).font(.caption2).foregroundStyle(.secondary)
-                Button("Probar micrófono", systemImage: "mic") { audioTest.start() }
+                Button("Probar micrófono", systemImage: "mic") {
+                    Task {
+                        if await voice.releaseIdleForUserAction(), !voice.busy, !dimmed, scenePhase == .active,
+                           !model.syncingSignIn { audioTest.start() }
+                    }
+                }
             }
         }
     }
