@@ -41,7 +41,7 @@ struct WatchView: View {
                 } else if voice.busy {
                     Text(voice.message).font(.caption)
                     if voice.active {
-                        Button(voice.muted ? "Activar micrófono" : "Silenciar", systemImage: voice.muted ? "mic.slash" : "mic") { voice.toggleMute() }
+                        Button(LocalizedStringKey(voice.muted ? "Activar micrófono" : "Silenciar"), systemImage: voice.muted ? "mic.slash" : "mic") { voice.toggleMute() }
                     }
                     Button("Colgar", systemImage: "phone.down.fill", role: .destructive) { voice.end() }
                 } else if ReadmeDemo.enabled || (model.watchSignInReady && model.character != nil) {
@@ -55,7 +55,7 @@ struct WatchView: View {
                 } else if model.watchSignInReady {
                     Button("Actualizar Dot", systemImage: "arrow.clockwise") { model.refresh() }
                         .buttonStyle(.borderedProminent)
-                    Text(model.message).font(.caption).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(model.message)).font(.caption).foregroundStyle(.secondary)
                 } else {
                     botonVincular("Vincular reloj").buttonStyle(.borderedProminent)
                     Text(model.signInMessage).font(.caption).foregroundStyle(.secondary)
@@ -64,7 +64,7 @@ struct WatchView: View {
                     detalles
                 }
                 #else
-                Text(model.message).font(.caption2).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(model.message)).font(.caption2).foregroundStyle(.secondary)
                 Button("Actualizar Dot", systemImage: "arrow.clockwise") { model.refresh() }
                 Text("Abre Dot en el iPhone para llamar.")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -157,7 +157,7 @@ struct WatchView: View {
                 Text(model.signInMessage).font(.caption2).foregroundStyle(.secondary)
             } else if !voice.busy && model.watchSignInReady && model.character != nil {
                 Button("Actualizar Dot", systemImage: "arrow.clockwise") { model.refresh() }
-                Text(model.message).font(.caption2).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(model.message)).font(.caption2).foregroundStyle(.secondary)
             }
             if !voice.busy && model.watchSignInReady && voice.canSyncSignIn {
                 botonVincular("Volver a vincular")
@@ -222,7 +222,7 @@ struct ConversacionView: View {
                 ForEach(Array(conversation.lines.enumerated()), id: \.offset) { _, line in
                     let mine = line.speaker == .me
                     VStack(alignment: mine ? .trailing : .leading, spacing: 1) {
-                        Text(mine ? "Tú" : "Dot").font(.caption2).foregroundStyle(.secondary)
+                        Text(LocalizedStringKey(mine ? "Tú" : "Dot")).font(.caption2).foregroundStyle(.secondary)
                         Text(line.text)
                             .font(.footnote)
                             .padding(.horizontal, 7).padding(.vertical, 5)
@@ -242,7 +242,11 @@ struct ConversacionView: View {
 
     private static func duration(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded()))
-        return total < 60 ? "\(total) s" : "\(total / 60) min \(total % 60) s"
+        if total < 60 {
+            return String(format: NSLocalizedString("%@ s", comment: "Seconds"), String(total))
+        }
+        return String(format: NSLocalizedString("%@ min %@ s", comment: "Minutes and seconds"),
+                      String(total / 60), String(total % 60))
     }
 }
 #endif

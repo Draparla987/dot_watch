@@ -105,7 +105,7 @@ targetTemplates:
     platform: watchOS
     sources:
       - path: Apps/Watch
-        excludes: [Info.plist, PrivateInfo.plist, Notices]
+        excludes: [Info.plist, PrivateInfo.plist, Notices, PrivatePermissions]
       - path: Apps/ScreenshotDemo
       - path: Apps/PrivateWatch
       - path: Apps/Watch/Notices
@@ -205,6 +205,8 @@ targets:
   DotWatchPrivate:
     productName: DotWatch
     templates: [DotWatchBase]
+    sources:
+      - path: Apps/Watch/PrivatePermissions
     dependencies:
       - package: DotCore
         product: DotCore

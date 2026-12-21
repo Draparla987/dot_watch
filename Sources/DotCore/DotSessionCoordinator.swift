@@ -158,6 +158,6 @@ extension DotVoiceMedia {
     }
 
     private static func safeMessage(_ error: any Error) -> String {
-        (error as? DotError)?.description ?? "Voice could not connect. Please try again."
+        (error as? DotError)?.displayMessage ?? "Voice could not connect. Please try again."
     }
 }

@@ -8,6 +8,15 @@ public enum DotError: Error, Sendable, Equatable, CustomStringConvertible {
     case callAlreadyActive, callNotActive
     case accountChangeRequiresSignOut
 
+    /// Format codes for display while keeping diagnostic descriptions stable.
+    public var displayMessage: String {
+        switch self {
+        case .http(let status): String(format: NSLocalizedString("The service returned HTTP %@.", comment: ""), String(status))
+        case .rpc(let code): String(format: NSLocalizedString("The service returned RPC error %@.", comment: ""), String(code))
+        default: NSLocalizedString(description, comment: "Dot error")
+        }
+    }
+
     public var description: String {
         switch self {
         case .invalidCredentials: "ChatGPT credentials are missing or invalid."

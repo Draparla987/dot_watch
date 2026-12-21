@@ -19,16 +19,16 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         }
         let reply = ReplyContext(context)
         Task {
-            var paso = "buscar tu Dot"
+            var paso = NSLocalizedString("buscar tu Dot", comment: "")
             do {
                 // Server authentication, Dot discovery and conversation validation
                 // establish actual access; locally decoded JWT claims are only a
                 // routing hint. This does not start voice or alter a conversation.
                 let http = DotHTTPClient(credentials: transfer.credentials)
                 let dot = try await http.discover()
-                paso = "verificar la conversación de tu Dot"
+                paso = NSLocalizedString("verificar la conversación de tu Dot", comment: "")
                 try await http.verifyThread(dot)
-                paso = "guardar la vinculación local"
+                paso = NSLocalizedString("guardar la vinculación local", comment: "")
                 try await BrowserStagingWorker.shared.stage(transfer)
                 reply.complete(code: "ready")
             } catch {
@@ -40,16 +40,16 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
     private static func detalle(seguroPara error: any Error, paso: String) -> String {
         // Nunca devuelve descripciones de errores de red, direcciones ni contenido del servidor.
-        let mensaje = "La prueba falló al \(paso)."
+        let mensaje = String(format: NSLocalizedString("La prueba falló al %@.", comment: ""), paso)
         switch error as? DotError {
-        case .http(let codigo): return "\(mensaje) El servicio devolvió HTTP \(codigo)."
-        case .invalidCredentials: return "\(mensaje) La sesión no es válida para esta operación."
-        case .invalidResponse: return "\(mensaje) La respuesta del servicio no tiene el formato esperado."
-        case .unavailable: return "\(mensaje) El servicio no indicó un Dot disponible para esta cuenta."
-        case .identityMismatch: return "\(mensaje) El servicio devolvió una conversación distinta de la esperada."
+        case .http(let codigo): return String(format: NSLocalizedString("%@ El servicio devolvió HTTP %@.", comment: ""), mensaje, String(codigo))
+        case .invalidCredentials: return String(format: NSLocalizedString("%@ La sesión no es válida para esta operación.", comment: ""), mensaje)
+        case .invalidResponse: return String(format: NSLocalizedString("%@ La respuesta del servicio no tiene el formato esperado.", comment: ""), mensaje)
+        case .unavailable: return String(format: NSLocalizedString("%@ El servicio no indicó un Dot disponible para esta cuenta.", comment: ""), mensaje)
+        case .identityMismatch: return String(format: NSLocalizedString("%@ El servicio devolvió una conversación distinta de la esperada.", comment: ""), mensaje)
         default:
             if let errorDeRed = error as? URLError {
-                return "\(mensaje) Error de conexión \(errorDeRed.errorCode)."
+                return String(format: NSLocalizedString("%@ Error de conexión %@.", comment: ""), mensaje, String(errorDeRed.errorCode))
             }
             return mensaje
         }

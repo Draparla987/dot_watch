@@ -57,7 +57,7 @@ import DotCore
     func template() -> CPVoiceControlTemplate {
         let ready = owner.configured && owner.microphoneGranted
         let title = ready ? owner.status : "Finish setup in Dot on iPhone"
-        let state = CPVoiceControlState(identifier: "dot", titleVariants: [title], image: artwork(), repeats: false)
+        let state = CPVoiceControlState(identifier: "dot", titleVariants: [NSLocalizedString(title, comment: "CarPlay status")], image: artwork(), repeats: false)
         if ready {
             if owner.state == .idle || owner.state.surface != .carPlay {
                 let talk = button(.talk, title: owner.state == .idle ? "Talk" : "Talk here", symbol: "waveform")
@@ -78,7 +78,7 @@ import DotCore
         let button = CPButton(image: UIImage(systemName: symbol)!) { [weak self] _ in
             Task { @MainActor [weak self] in await self?.perform(action) }
         }
-        button.title = title
+        button.title = NSLocalizedString(title, comment: "CarPlay action")
         return button
     }
     private func artwork() -> UIImage? {

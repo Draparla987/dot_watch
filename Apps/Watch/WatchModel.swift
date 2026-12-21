@@ -13,7 +13,11 @@ import DotCompanion
     var voicePairing: CharacterPairing? { store?.context }
     @Published private(set) var watchSignInReady = false
     @Published private(set) var syncingSignIn = false
-    @Published private(set) var signInMessage = "Abre Dot en el iPhone para vincular el reloj."
+    @Published private var signInMessageKey = "Abre Dot en el iPhone para vincular el reloj."
+    private(set) var signInMessage: String {
+        get { NSLocalizedString(signInMessageKey, comment: "Watch sign-in status") }
+        set { signInMessageKey = newValue }
+    }
     #endif
 
     override init() {
